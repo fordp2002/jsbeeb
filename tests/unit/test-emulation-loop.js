@@ -449,6 +449,21 @@ describe("EmulationLoop", () => {
             expect(loop.isRunning()).toBe(true);
         });
 
+        it("is no stop in the debugger when taken while the machine runs, and runs on once let go", () => {
+            const loop = started();
+            let release;
+            deps.processor.execute.mockImplementationOnce(() => {
+                release = loop.hold("the test");
+                return false;
+            });
+            vi.advanceTimersByTime(TickMs);
+            expect(deps.dbgr.debug).not.toHaveBeenCalled();
+            expect(loop.mode).toBe(RunMode.running);
+            expect(loop.isRunning()).toBe(false);
+            release();
+            expect(loop.isRunning()).toBe(true);
+        });
+
         it("leaves the debugger's run to a stop to carry on after it", () => {
             const loop = started();
             deps.dbgr.hide.mockClear();

@@ -238,6 +238,11 @@ export class EmulationLoop extends EventTarget {
         return this.lockstep ? this.lockstep.execute(cycles) : this.processor.execute(cycles);
     }
 
+    // A hold taken inside the run (a disc waiting on a real drive) halts the CPU as a breakpoint does, but is no stop.
+    executeOrDebug(cycles) {
+        if (!this.execute(cycles) && this.holds.size === 0) this.stop(true);
+    }
+
     // A user-blocking task runs ahead of rendering and ordinary timers, so a stuck
     // compositor does not hold the tick off too.
     scheduleTick(delayMs) {
@@ -310,9 +315,7 @@ export class EmulationLoop extends EventTarget {
             }
             cycles |= 0;
             try {
-                if (!this.execute(cycles)) {
-                    this.stop(true);
-                }
+                this.executeOrDebug(cycles);
                 audioHandler.flushChipEvents();
                 const end = performance.now();
                 this.virtualSpeedUpdater.update(cycles, end - start, speedy);
@@ -359,7 +362,7 @@ export class EmulationLoop extends EventTarget {
         const aheadMs = leadMs - this.emulationLeadMs;
         this.emulationLeadMs = leadMs;
         if (aheadMs > 0) {
-            if (!this.execute((aheadMs * this.clocksPerSecond) / 1000)) this.stop(true);
+            this.executeOrDebug((aheadMs * this.clocksPerSecond) / 1000);
             this.audioHandler.flushChipEvents();
         } else {
             this.emulatedTo -= aheadMs;

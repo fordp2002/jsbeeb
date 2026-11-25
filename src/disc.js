@@ -76,9 +76,11 @@ class TrackBuilder {
         return this;
     }
 
-    appendCrc() {
-        const firstByte = (this._crc >>> 8) & 0xff;
-        const secondByte = this._crc & 0xff;
+    /** @param {boolean} [isGood] false for a CRC that does not match, as a damaged record has */
+    appendCrc(isGood = true) {
+        const crc = isGood ? this._crc : this._crc ^ 0xffff;
+        const firstByte = (crc >>> 8) & 0xff;
+        const secondByte = crc & 0xff;
         if (this._isMfm) {
             this.appendMfmByte(firstByte);
             this.appendMfmByte(secondByte);
@@ -137,42 +139,45 @@ class TrackBuilder {
     }
 
     /**
-     * An FM sector: its ID record, gap 2 and data record.
+     * An FM sector: its ID record, gap 2 and data record. A damaged sector can have a bad CRC on either
+     * record, or no data record at all (`data` null).
      * @param {{idMark: number, dataMark: number, track: number, head: number, sector: number, lengthCode: number,
-     *     data: Uint8Array}} sector
+     *     data: Uint8Array|null, idCrcGood?: boolean, dataCrcGood?: boolean}} sector
      */
-    appendFmSector({ idMark, dataMark, track, head, sector, lengthCode, data }) {
-        return this.resetCrc()
+    appendFmSector({ idMark, dataMark, track, head, sector, lengthCode, data, idCrcGood = true, dataCrcGood = true }) {
+        this.resetCrc()
             .appendFmDataAndClocks(idMark, IbmDiscFormat.markClockPattern)
             .appendFmChunk([track, head, sector, lengthCode])
-            .appendCrc()
+            .appendCrc(idCrcGood)
             .appendRepeatFmByte(0xff, IbmDiscFormat.stdGap2FFs)
-            .appendRepeatFmByte(0x00, IbmDiscFormat.stdSync00s)
-            .resetCrc()
+            .appendRepeatFmByte(0x00, IbmDiscFormat.stdSync00s);
+        if (!data) return this;
+        return this.resetCrc()
             .appendFmDataAndClocks(dataMark, IbmDiscFormat.markClockPattern)
             .appendFmChunk(data)
-            .appendCrc();
+            .appendCrc(dataCrcGood);
     }
 
     /**
      * An MFM sector as the 1770 datasheet lays it out: the sync before its ID record, the ID record, gap 2 and the
-     * data record.
+     * data record. Damage is as for appendFmSector.
      * @param {{idMark: number, dataMark: number, track: number, head: number, sector: number, lengthCode: number,
-     *     data: Uint8Array}} sector
+     *     data: Uint8Array|null, idCrcGood?: boolean, dataCrcGood?: boolean}} sector
      */
-    appendMfmSector({ idMark, dataMark, track, head, sector, lengthCode, data }) {
-        return this.appendRepeatMfmByte(0x00, MfmSync00s)
+    appendMfmSector({ idMark, dataMark, track, head, sector, lengthCode, data, idCrcGood = true, dataCrcGood = true }) {
+        this.appendRepeatMfmByte(0x00, MfmSync00s)
             .resetCrc()
             .appendMfm3xA1Sync()
             .appendMfmChunk([idMark, track, head, sector, lengthCode])
-            .appendCrc()
-            .appendRepeatMfmByte(0x4e, MfmGap2_4Es)
-            .appendRepeatMfmByte(0x00, MfmSync00s)
+            .appendCrc(idCrcGood)
+            .appendRepeatMfmByte(0x4e, MfmGap2_4Es);
+        if (!data) return this;
+        return this.appendRepeatMfmByte(0x00, MfmSync00s)
             .resetCrc()
             .appendMfm3xA1Sync()
             .appendMfmByte(dataMark)
             .appendMfmChunk(data)
-            .appendCrc();
+            .appendCrc(dataCrcGood);
     }
 }
 
@@ -794,6 +799,32 @@ export function loadSsd(disc, data, isDsd, onChange) {
         );
     }
     return disc;
+}
+
+/**
+ * Lays a track out as a formatter would, FM as loadSsd does and MFM as loadAdf does, with `sectors` in the
+ * order given. A sector can carry the damage appendFmSector and appendMfmSector describe.
+ * @param {TrackBuilder} trackBuilder
+ * @param {boolean} isMfm
+ * @param {{idMark: number, dataMark: number, track: number, head: number, sector: number, lengthCode: number,
+ *     data: Uint8Array|null, idCrcGood?: boolean, dataCrcGood?: boolean}[]} sectors
+ */
+export function buildFormattedTrack(trackBuilder, isMfm, sectors) {
+    if (isMfm) {
+        trackBuilder.appendRepeatMfmByte(0x4e, MfmGap1_4Es);
+        for (const sector of sectors) trackBuilder.appendMfmSector(sector).appendRepeatMfmByte(0x4e, MfmGap3_4Es);
+        trackBuilder.fillMfmByte(0x4e);
+        return;
+    }
+    trackBuilder.appendRepeatFmByte(0xff, IbmDiscFormat.stdGap1FFs).appendRepeatFmByte(0x00, IbmDiscFormat.stdSync00s);
+    sectors.forEach((sector, slot) => {
+        trackBuilder.appendFmSector(sector);
+        if (slot !== sectors.length - 1)
+            trackBuilder
+                .appendRepeatFmByte(0xff, IbmDiscFormat.std10SectorGap3FFs)
+                .appendRepeatFmByte(0x00, IbmDiscFormat.stdSync00s);
+    });
+    trackBuilder.fillFmByte(0xff);
 }
 
 const AdfSectorSize = 256;

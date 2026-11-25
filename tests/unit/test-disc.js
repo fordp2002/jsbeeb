@@ -8,7 +8,9 @@ import {
     discReport,
     numberRuns,
     DiscLayout,
+    buildFormattedTrack,
     loadAdf,
+    loadSsd,
     sniffDfsLayout,
     toSsdOrDsd,
 } from "../../src/disc.js";
@@ -297,6 +299,73 @@ describe("ADF loader tests", function () {
             expect(sector.hasHeaderCrcError).toBe(false);
             expect(sector.hasDataCrcError).toBe(false);
         }
+    });
+});
+
+describe("laying out a track as a formatter would", () => {
+    const sectorOf = (track, sector, data, damage = {}) => ({
+        idMark: IbmDiscFormat.idMarkDataPattern,
+        dataMark: IbmDiscFormat.dataMarkDataPattern,
+        track,
+        head: 0,
+        sector,
+        lengthCode: 1,
+        data,
+        ...damage,
+    });
+    const image = new Uint8Array(160 * 256 * 2).map((_, i) => (i * 7 + (i >> 8)) & 0xff);
+    const sectorData = (track, sector, side = 0, perTrack = 10, sides = 1) =>
+        image.subarray(
+            ((track * sides + side) * perTrack + sector) * 256,
+            ((track * sides + side) * perTrack + sector + 1) * 256,
+        );
+
+    it("lays FM sectors out exactly as the SSD loader does", () => {
+        const fromSsd = loadSsd(new Disc(true, new DiscConfig(), "test.ssd"), image.subarray(0, 80 * 10 * 256), false);
+        const built = new Disc(true, new DiscConfig(), "built");
+        const order = fromSsd
+            .getTrack(false, 3)
+            .findSectors()
+            .map((s) => s.sectorNumber);
+        buildFormattedTrack(
+            built.buildTrack(false, 3),
+            false,
+            order.map((r) => sectorOf(3, r, sectorData(3, r))),
+        );
+        expect(Array.from(built.getTrack(false, 3).pulses2Us)).toEqual(
+            Array.from(fromSsd.getTrack(false, 3).pulses2Us),
+        );
+    });
+
+    it("lays MFM sectors out exactly as the ADF loader does", () => {
+        const fromAdf = loadAdf(new Disc(true, new DiscConfig(), "test.adf"), image.subarray(0, 80 * 16 * 256), false);
+        const built = new Disc(true, new DiscConfig(), "built");
+        buildFormattedTrack(
+            built.buildTrack(false, 7),
+            true,
+            [...Array(16).keys()].map((r) => sectorOf(7, r, sectorData(7, r, 0, 16))),
+        );
+        expect(Array.from(built.getTrack(false, 7).pulses2Us)).toEqual(
+            Array.from(fromAdf.getTrack(false, 7).pulses2Us),
+        );
+    });
+
+    it("keeps the damage a sector came with", () => {
+        const disc = new Disc(true, new DiscConfig(), "built");
+        buildFormattedTrack(disc.buildTrack(false, 0), false, [
+            sectorOf(0, 0, sectorData(0, 0)),
+            sectorOf(0, 1, sectorData(0, 1), { dataCrcGood: false }),
+            sectorOf(0, 2, null, { idCrcGood: false }),
+            sectorOf(0, 3, sectorData(0, 3)),
+        ]);
+        const sectors = disc.getTrack(false, 0).findSectors(() => {});
+        expect(sectors.map((s) => [s.sectorNumber, s.hasHeaderCrcError, s.hasDataCrcError])).toEqual([
+            [0, false, false],
+            [1, false, true],
+            [2, true, false],
+            [3, false, false],
+        ]);
+        expect(Array.from(sectors[3].sectorData)).toEqual(Array.from(sectorData(0, 3)));
     });
 });
 

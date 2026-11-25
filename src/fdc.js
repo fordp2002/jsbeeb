@@ -22,7 +22,8 @@ import { DiscDrive } from "./disc-drive.js";
 
 /**
  * What the 8271 and the WD1770 share: two drives, a timer, a log, and the calls the rest of jsbeeb makes. Each chip
- * supplies `chip` (its name), `_timerFired()` and `_pulsesCallback(pulses, count)`.
+ * supplies `chip` (its name), `_timerFired()`, `_pulsesCallback(pulses, count)`, `_isReadingSectors`, whether its
+ * state machine is looking for or reading sectors, and `_sectorSought`, the sector a sector command is after or null.
  */
 export class DiscController {
     /**
@@ -48,9 +49,15 @@ export class DiscController {
         this.onLog = null;
 
         for (const drive of this._drives) {
-            drive.setPulsesCallback((pulses, count) => {
-                if (drive === this._currentDrive) this._pulsesCallback(pulses, count);
-            });
+            drive.setPulsesCallback(
+                (pulses, count) => {
+                    if (drive === this._currentDrive) this._pulsesCallback(pulses, count);
+                },
+                {
+                    isReading: () => drive === this._currentDrive && this._isReadingSectors,
+                    sectorSought: () => (drive === this._currentDrive ? this._sectorSought : null),
+                },
+            );
         }
     }
 

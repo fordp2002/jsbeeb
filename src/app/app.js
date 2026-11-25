@@ -51,6 +51,28 @@ function getFileParam(filename) {
     }
 }
 
+// The Greaseweazle USB floppy controller's IDs. Electron's port list gives them as vendorId and productId, decimal
+// strings; the device a permission check is asked about has them as vendor_id and product_id, numbers.
+const GreaseweazleVendorId = 0x1209;
+const GreaseweazleProductId = 0x4d69;
+const isGreaseweazlePort = (port) =>
+    Number(port.vendorId ?? port.vendor_id) === GreaseweazleVendorId &&
+    Number(port.productId ?? port.product_id) === GreaseweazleProductId;
+
+/**
+ * Lets the page reach a Greaseweazle over Web Serial, which Electron leaves to the app: there is no browser
+ * chooser, so a request is answered with the Greaseweazle if one is plugged in.
+ */
+function allowGreaseweazle(session) {
+    session.on("select-serial-port", (event, portList, _webContents, callback) => {
+        event.preventDefault();
+        callback(portList.find(isGreaseweazlePort)?.portId ?? "");
+    });
+    session.setDevicePermissionHandler(
+        ({ deviceType, device }) => deviceType === "serial" && isGreaseweazlePort(device),
+    );
+}
+
 async function createWindow() {
     const iconPath = path.join(import.meta.dirname, "..", "..", "public", "jsbeeb-icon.png");
     const icon = nativeImage.createFromPath(iconPath);
@@ -63,6 +85,8 @@ async function createWindow() {
             preload: path.join(import.meta.dirname, "preload.js"),
         },
     });
+
+    allowGreaseweazle(win.webContents.session);
 
     // Load saved settings, then override with command-line args
     const savedSettings = store.get("settings", {});

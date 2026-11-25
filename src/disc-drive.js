@@ -21,6 +21,7 @@ const SpinUpMs = 150;
 const SpinDownMs = 500;
 const LeastSpeed = 0.02;
 const AtSpeed = 0.9999;
+const NoController = Object.freeze({ isReading: () => false, sectorSought: () => null });
 
 /**
  * Plays the spin and seek noises for a set of drives.
@@ -101,6 +102,7 @@ export class DiscDrive extends EventTarget {
         this._in32usMode = false;
         /** @type {function(number, number): void} */
         this._pulsesCallback = null;
+        this._controller = NoController;
 
         this._timer = this._scheduler.newTask(this._onTimer.bind(this));
         this._spinning = false;
@@ -213,9 +215,22 @@ export class DiscDrive extends EventTarget {
 
     /**
      * @param {function(number, number): void} callback
+     * @param {{isReading: function(): boolean, sectorSought: function(): (number|null)}} [controller] what the
+     *     controller is doing on this drive
      */
-    setPulsesCallback(callback) {
+    setPulsesCallback(callback, controller = NoController) {
         this._pulsesCallback = callback;
+        this._controller = controller;
+    }
+
+    /** Whether the controller is looking for or reading sectors on this drive, so wants what is on the disc. */
+    get isControllerReading() {
+        return this._controller.isReading();
+    }
+
+    /** The sector a read or write sector command is after on this drive, or null. */
+    get sectorSought() {
+        return this._controller.sectorSought();
     }
 
     get spinning() {
@@ -301,6 +316,11 @@ export class DiscDrive extends EventTarget {
 
     set32usMode(isDoubleDensity) {
         this._in32usMode = isDoubleDensity;
+    }
+
+    /** Whether the controller reads this drive in double density (MFM), as set32usMode left it. */
+    get isDoubleDensity() {
+        return this._in32usMode;
     }
 
     /**

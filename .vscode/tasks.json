@@ -1,0 +1,16 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start in Electron",
+      "detail": "Builds jsbeeb, then opens it in the Electron desktop app (npm run electron)",
+      "type": "npm",
+      "script": "electron",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    }
+  ]
+}

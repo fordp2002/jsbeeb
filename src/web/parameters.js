@@ -27,6 +27,28 @@ const KeyLayoutOptions = [
     { value: "natural", text: "Natural: you get the character you type" },
     { value: "gaming", text: "Gaming: handy for games like Zalaga" },
 ];
+const GreaseweazleDriveOptions = [
+    { value: "off", text: "Not mapped: use disc images" },
+    { value: "A", text: "Greaseweazle drive A (PC cable)" },
+    { value: "B", text: "Greaseweazle drive B (PC cable)" },
+    ...["0", "1", "2", "3"].map((unit) => ({ value: unit, text: `Greaseweazle drive ${unit} (Shugart cable)` })),
+];
+const greaseweazleDriveParameter = (label, hint) => ({
+    type: ParamTypes.STRING,
+    localToPage: true,
+    stored: true,
+    default: "off",
+    fromUrl: (drive) => (drive.toLowerCase() === "off" ? "off" : drive.toUpperCase()),
+    valid: isOption(GreaseweazleDriveOptions),
+    field: {
+        type: "menu",
+        section: "greaseweazle",
+        label,
+        hint,
+        live: true,
+        options: GreaseweazleDriveOptions,
+    },
+});
 const microphoneChannelText = (channel) => (channel === undefined ? "Disabled" : `Channel ${channel}`);
 
 const AfterglowDefaults = Object.fromEntries(persistenceSettings().map(({ setting, default: ms }) => [setting, ms]));
@@ -231,6 +253,43 @@ export const Parameters = {
                 text: microphoneChannelText(channel),
             })),
             status: "micPermissionStatus",
+        },
+    },
+    greaseweazleDrive0: greaseweazleDriveParameter(
+        "Drive 0 (:0 and :2)",
+        "(reads the real disc in a drive on a Greaseweazle, which needs Greaseweazle Logical firmware)",
+    ),
+    greaseweazleDrive1: greaseweazleDriveParameter("Drive 1 (:1 and :3)"),
+    greaseweazleReadAhead: {
+        type: ParamTypes.BOOL,
+        localToPage: true,
+        stored: true,
+        default: false,
+        field: {
+            type: "check",
+            section: "greaseweazle",
+            heading: "Read ahead",
+            label: "Read the rest of a DFS file ahead",
+            live: true,
+            hint: "Once the DFS starts on a file in the catalogue, reads the rest of its tracks while it works",
+        },
+    },
+    greaseweazleTracks: {
+        type: ParamTypes.STRING,
+        localToPage: true,
+        stored: true,
+        default: "80",
+        valid: isOption([{ value: "80" }, { value: "40" }]),
+        field: {
+            type: "menu",
+            section: "greaseweazle",
+            label: "Greaseweazle drives",
+            live: true,
+            options: [
+                { value: "80", text: "80 track drives" },
+                { value: "40", text: "40 track drives" },
+            ],
+            status: "greaseweazleStatus",
         },
     },
     mouseJoystickEnabled: {

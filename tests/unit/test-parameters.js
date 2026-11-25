@@ -89,6 +89,10 @@ describe("Parameters", () => {
         expect(flagged("stored").sort()).toEqual([
             "audioOutput",
             "displayMode",
+            "greaseweazleDrive0",
+            "greaseweazleDrive1",
+            "greaseweazleReadAhead",
+            "greaseweazleTracks",
             "keyLayout",
             "palPersistenceMs",
             "rgbPersistenceMs",
@@ -121,6 +125,7 @@ describe("Parameters", () => {
             },
             ["audioOutput", "speakerAmount"],
             ["microphoneChannel"],
+            ["greaseweazleDrive0", "greaseweazleDrive1", "greaseweazleReadAhead", "greaseweazleTracks"],
             ["mouseJoystickEnabled"],
             ["speechOutput"],
         ]);

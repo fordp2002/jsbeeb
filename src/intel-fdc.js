@@ -269,6 +269,19 @@ export const State = Object.freeze({
     formatGap_4: 24,
 });
 
+const ReadingStates = new Set([
+    State.syncingForIdWait,
+    State.syncingForId,
+    State.checkIdMarker,
+    State.inId,
+    State.inIdCrc,
+    State.skipGap_2,
+    State.syncingForData,
+    State.checkDataMarker,
+    State.inData,
+    State.inDataCrc,
+]);
+
 const CommandParams = [
     Registers.internalParam_1,
     Registers.internalParam_2,
@@ -1273,6 +1286,15 @@ export class IntelFdc extends DiscController {
     /**
      * @param {State|Number} state
      */
+    get _isReadingSectors() {
+        return ReadingStates.has(this._state);
+    }
+
+    get _sectorSought() {
+        if (!this._isReadingSectors || this._internalCommand === Command.readId) return null;
+        return this._regs[Registers.internalParam_2];
+    }
+
     _setState(state) {
         if (this._state !== state && this.logStateChanges) this._log({ kind: "state", from: this._state, to: state });
         this._state = state;

@@ -53,6 +53,7 @@ import { PagingPanel } from "./web/paging-panel.js";
 import { BasicPanel } from "./web/basic-panel.js";
 import { SoundChipPanel } from "./web/soundchip-panel.js";
 import { FdcPanel } from "./web/fdc-panel.js";
+import { GreaseweazleDrives } from "./web/greaseweazle-drives.js";
 import { machineMoment } from "./lockstep.js";
 import { MachineSwitch } from "./web/machine-switch.js";
 import { PageActions } from "./web/page-actions.js";
@@ -298,6 +299,11 @@ const media = new MediaLoader({
     isSnapshotFile,
     loadSnapshot: (file, buffer) => snapshots.loadStateFromFile(file, buffer),
 });
+const greaseweazleDrives = new GreaseweazleDrives({
+    settings,
+    slots: media.slots,
+    hold: (reason) => loop.hold(reason),
+});
 const autoBoot = new Autoboot({
     model,
     processor,
@@ -452,6 +458,8 @@ const startPromise = machine.start({ media, autoBoot, ...plan.media });
     try {
         machineSwitch.announce();
         await startPromise;
+        // After the media the URL asks for, so that a mapped drive's real disc replaces any image put in it.
+        greaseweazleDrives.apply();
         if (benchmarkPage) {
             const commit = import.meta.env.JSBEEB_COMMIT;
             await benchmarkPage.run({

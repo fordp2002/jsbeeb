@@ -138,6 +138,22 @@ export const State = Object.freeze({
     done: 19,
 });
 
+const SectorCommands = new Set([
+    Command.readSector,
+    Command.readSectorMulti,
+    Command.writeSector,
+    Command.writeSectorMulti,
+]);
+
+const ReadingStates = new Set([
+    State.waitIndex,
+    State.searchId,
+    State.inId,
+    State.searchData,
+    State.inData,
+    State.inReadTrack,
+]);
+
 /**
  * Timer state.
  *
@@ -502,6 +518,14 @@ export class WdFdc extends DiscController {
     /**
      * @param {State|Number} state
      */
+    get _isReadingSectors() {
+        return ReadingStates.has(this._state);
+    }
+
+    get _sectorSought() {
+        return this._isReadingSectors && SectorCommands.has(this._command) ? this._sectorRegister : null;
+    }
+
     _setState(state) {
         if (this.logStateChanges && state !== this._state)
             this._log({ kind: "state", from: this._state, to: state, ...this._loggedRegisters });

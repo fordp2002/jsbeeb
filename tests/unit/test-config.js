@@ -344,7 +344,8 @@ describe("the Settings form", () => {
     const Changed =
         "?model=Master&keyLayout=natural&displayMode=pal&coProcessor=true&tubeCpuMultiplier=2&hasEconet=true" +
         "&hasVideoNula=true" +
-        "&audioOutput=board&speakerAmount=0.5&microphoneChannel=1&mouseJoystickEnabled=true&speechOutput=true";
+        "&audioOutput=board&speakerAmount=0.5&microphoneChannel=1&greaseweazleReadAhead=true&mouseJoystickEnabled=true" +
+        "&speechOutput=true";
 
     const shown = (control) =>
         control.type === "checkbox"
@@ -401,6 +402,36 @@ describe("the Settings form", () => {
                 label: "Microphone channel:",
                 type: "button",
                 value: "Channel 1",
+                disabled: false,
+            },
+            {
+                id: "greaseweazleDrive0Dropdown",
+                label:
+                    "Drive 0 (:0 and :2):(reads the real disc in a drive on a Greaseweazle, which needs " +
+                    "Greaseweazle Logical firmware)",
+                type: "button",
+                value: "Not mapped: use disc images",
+                disabled: false,
+            },
+            {
+                id: "greaseweazleDrive1Dropdown",
+                label: "Drive 1 (:1 and :3):",
+                type: "button",
+                value: "Not mapped: use disc images",
+                disabled: false,
+            },
+            {
+                id: "greaseweazleReadAhead",
+                label: "Read the rest of a DFS file ahead",
+                type: "checkbox",
+                value: true,
+                disabled: false,
+            },
+            {
+                id: "greaseweazleTracksDropdown",
+                label: "Greaseweazle drives:",
+                type: "button",
+                value: "80 track drives",
                 disabled: false,
             },
             {
@@ -506,7 +537,7 @@ describe("the Settings form", () => {
         document.querySelector('.model-menu a[data-target="Master"]').click();
         document.querySelector('.key-layout-menu a[data-value="natural"]').click();
         document.querySelector('.microphone-channel-option[data-value="1"]').click();
-        for (const id of ["coProcessor", "hasEconet", "mouseJoystickEnabled", "speechOutput"])
+        for (const id of ["coProcessor", "hasEconet", "greaseweazleReadAhead", "mouseJoystickEnabled", "speechOutput"])
             document.getElementById(id).click();
         const tube = document.getElementById("tubeCpuMultiplier");
         tube.value = 2;
