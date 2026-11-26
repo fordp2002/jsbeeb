@@ -2,7 +2,15 @@
 // A Greaseweazle running Greaseweazle Logical firmware 2.03 (protocol 2), behind a pair of Web Streams as a Web Serial port has,
 // with a real disc in each of its drives described sector by sector.
 
-const Ack = { okay: 0, badCommand: 1, noIndex: 2, noUnit: 7, badLogicalArgs: 15, notImplemented: 16 };
+const Ack = {
+    okay: 0,
+    badCommand: 1,
+    noIndex: 2,
+    writeProtected: 6,
+    noUnit: 7,
+    badLogicalArgs: 15,
+    notImplemented: 16,
+};
 const Encodings = ["fm", "mfm"];
 const DefinedEncodings = 9;
 // api_version, max_sectors, max_size_code, cache_sectors, fork 2.03, upstream 1.8, buf_bytes 128 KB, then the
@@ -11,6 +19,8 @@ const LogicalInfo = [2, 32, 7, 16, 2, 3, 1, 8, 0x00, 0x00, 0x02, 0x00, 0x03, 0, 
 // The protocol 1 block of the older fork 0.2: api_version, a command bitmask, max_sectors, max_size_code, fork.
 const LogicalInfoProtocol1 = [1, 0x0f, 30, 1, 0, 2, 16];
 const FirmwareVersion = { 0: [1, 8], 1: [1, 8], 2: [2, 3] };
+const WriteSectorBytes = 8;
+const WriteResultBytes = 16;
 
 /**
  * A sector on the fake disc. `status` is what Read Track reports for it; 0 is a good sector. With `badReads`, a
@@ -53,12 +63,16 @@ export function adfsSectors(image) {
 
 export class FakeGreaseweazle {
     /**
-     * @param {{protocol?: 0|1|2, noDisc?: boolean}} [options] `protocol` is the logical-mode protocol the
-     *     firmware speaks: 0 for stock firmware, 1 for the older fork (which the fake reports but does not run)
+     * @param {{protocol?: 0|1|2, noDisc?: boolean, writeProtected?: boolean}} [options] `protocol` is the
+     *     logical-mode protocol the firmware speaks: 0 for stock firmware, 1 for the older fork (which the fake
+     *     reports but does not run)
      */
-    constructor({ protocol = 2, noDisc = false } = {}) {
+    constructor({ protocol = 2, noDisc = false, writeProtected = false } = {}) {
         this.protocol = protocol;
         this.noDisc = noDisc;
+        this.writeProtected = writeProtected;
+        /** @type {{entry: object, length: number, received: number[]}|null} a Write Track's data, still arriving */
+        this._writeBody = null;
         /** @type {Map<string, FakeSector[]>} sectors by drive, cylinder and head */
         this._tracks = new Map();
         this.commands = [];
@@ -110,6 +124,16 @@ export class FakeGreaseweazle {
         return this.commands.filter((c) => c.trackRead).map((c) => c.trackRead);
     }
 
+    /** The Write Track commands carried out, as {encoding, unit, cylinder, head, flags, rateKbps, gaps, sectors}. */
+    get trackWrites() {
+        return this.commands.filter((c) => c.trackWrite?.sectors).map((c) => c.trackWrite);
+    }
+
+    /** The sectors now on a track of the disc in drive `unit`. */
+    sectorsOn(unit, cylinder, head) {
+        return this._tracks.get(`${unit}:${cylinder}:${head}`) ?? [];
+    }
+
     _reply(bytes) {
         if (this.silent) return;
         setTimeout(() => {
@@ -118,6 +142,7 @@ export class FakeGreaseweazle {
     }
 
     _receive(chunk) {
+        if (this._writeBody) return this._receiveWriteBody(chunk);
         const [cmd, , ...args] = chunk;
         const entry = { cmd, args };
         this.commands.push(entry);
@@ -169,9 +194,56 @@ export class FakeGreaseweazle {
                 };
                 return this._reply([cmd, Ack.okay, ...this._trackReply(encoding, encodingValue, first, nr, n)]);
             }
+            case 66: {
+                if (this.protocol !== 2 || args.length !== 12) return this._reply([cmd, Ack.badCommand]);
+                const [encodingValue, flags, rateLow, rateHigh, nr, n, gap4a, gap1, gap2, gap3, gapByte] = args;
+                if (encodingValue >= DefinedEncodings || nr === 0) return this._reply([cmd, Ack.badLogicalArgs]);
+                const encoding = Encodings[encodingValue];
+                if (!encoding) return this._reply([cmd, Ack.notImplemented]);
+                if (this.writeProtected) return this._reply([cmd, Ack.writeProtected]);
+                entry.trackWrite = {
+                    encoding,
+                    unit: this.unit,
+                    cylinder: this.cylinder,
+                    head: this.head,
+                    flags,
+                    rateKbps: rateLow | (rateHigh << 8),
+                    gaps: { gap4a, gap1, gap2, gap3, gapByte },
+                    nr,
+                    n,
+                };
+                this._writeBody = { entry, length: nr * (WriteSectorBytes + (128 << n)), received: [] };
+                return this._reply([cmd, Ack.okay]);
+            }
             default:
                 return this._reply([cmd, Ack.badCommand]);
         }
+    }
+
+    _receiveWriteBody(chunk) {
+        const body = this._writeBody;
+        body.received.push(...chunk);
+        if (body.received.length < body.length) return;
+        this._writeBody = null;
+        const write = body.entry.trackWrite;
+        const size = 128 << write.n;
+        const dataStart = write.nr * WriteSectorBytes;
+        write.sectors = [];
+        for (let i = 0; i < write.nr; ++i) {
+            const [c, h, r, n, flags] = body.received.slice(i * WriteSectorBytes, (i + 1) * WriteSectorBytes);
+            const data = Uint8Array.from(body.received.slice(dataStart + i * size, dataStart + (i + 1) * size));
+            write.sectors.push({ c, h, r, n, data, encoding: write.encoding, ...(flags & 1 ? { status: 5 } : {}) });
+        }
+        // Writing a track lays down everything on it afresh.
+        this._tracks.set(`${write.unit}:${write.cylinder}:${write.head}`, write.sectors.slice());
+        const result = new Uint8Array(WriteResultBytes);
+        const view = new DataView(result.buffer);
+        result[0] = Ack.okay;
+        result[1] = write.nr;
+        view.setUint16(2, 3050, true);
+        view.setUint32(4, 200000, true);
+        view.setUint32(8, 400000, true);
+        this._reply([...result]);
     }
 
     _trackReply(encoding, encodingValue, first, nr, n) {

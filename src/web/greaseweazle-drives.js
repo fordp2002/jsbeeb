@@ -42,6 +42,18 @@ export class GreaseweazleDrives {
         settings.on("greaseweazleReadAhead", () => {
             for (const disc of this.discs) if (disc) disc.readAhead = !!settings.greaseweazleReadAhead;
         });
+        globalThis.addEventListener?.("beforeunload", (event) => {
+            if (this.discs.some((disc) => disc?.isWriting)) event.preventDefault();
+        });
+        settings.on("greaseweazleReadOnly", () => {
+            for (const disc of this.discs) if (disc) disc.isWriteable = this._isWriteable;
+            if (this.unit) this._setStatus(this._describe(this.mappedDrives));
+        });
+    }
+
+    get _isWriteable() {
+        const gw = this.unit?.greaseweazle;
+        return this.settings.greaseweazleReadOnly === false && !!gw?.canWrite("fm") && gw.canWrite("mfm");
     }
 
     get mappedDrives() {
@@ -133,17 +145,23 @@ export class GreaseweazleDrives {
                 discDrive: this.slots.processor.fdc.drives[index],
                 physicalTracks,
                 readAhead: !!this.settings.greaseweazleReadAhead,
+                writeable: this._isWriteable,
                 hold: this.hold,
                 onProblem: (message) => this._problem(`Drive ${index}: ${message}`),
             });
             this.discs[index] = disc;
             this.slots.put(this.slots.drive(index), disc, undefined, { inUrl: false, recent: false });
         });
+        this._setStatus(this._describe(mapped));
+    }
+
+    _describe(mapped) {
+        const access = this._isWriteable ? "reads and writes" : "reads";
         const description = mapped
-            .map((drive, index) => (drive === NotMapped ? null : `drive ${index} reads its drive ${drive}`))
+            .map((drive, index) => (drive === NotMapped ? null : `drive ${index} ${access} its drive ${drive}`))
             .filter(Boolean)
             .join(", ");
-        this._setStatus(`${this.unit.greaseweazle.description}: ${description}`);
+        return `${this.unit.greaseweazle.description}: ${description}`;
     }
 
     _unmapDiscs() {

@@ -149,6 +149,33 @@ describe("GreaseweazleDrives", () => {
         expect(disc.readAhead).toBe(false);
     });
 
+    it("is read only until the setting says otherwise, changing a mapped disc in place", async () => {
+        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "A" } });
+        await drives.apply();
+        const disc = fdc.drives[0].disc;
+        expect(disc.writeProtected).toBe(true);
+        expect(drives.status).toBe("Greaseweazle Logical 2.03: drive 0 reads its drive A");
+        drives.settings.set({ greaseweazleReadOnly: false });
+        expect(fdc.drives[0].disc).toBe(disc);
+        expect(disc.writeProtected).toBe(false);
+        expect(drives.status).toBe("Greaseweazle Logical 2.03: drive 0 reads and writes its drive A");
+    });
+
+    it("asks before the page is left while a track written is still to reach the real disc", async () => {
+        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "A", greaseweazleReadOnly: false } });
+        await drives.apply();
+        const leaving = () => {
+            const event = new Event("beforeunload", { cancelable: true });
+            window.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        expect(leaving()).toBe(false);
+        const disc = fdc.drives[0].disc;
+        disc.writePulses(false, 0, 0, 0xffffffff);
+        disc.flushWrites();
+        expect(leaving()).toBe(true);
+    });
+
     it("offers to choose the Greaseweazle when the browser has not been allowed one, then uses it", async () => {
         const serial = new FakeSerial({ chosen: new FakeGreaseweazle() });
         const { drives, fdc, notices } = setup({ settings: { greaseweazleDrive0: "A" }, serial });

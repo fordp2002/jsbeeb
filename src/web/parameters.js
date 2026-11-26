@@ -274,6 +274,20 @@ export const Parameters = {
             hint: "Once the DFS starts on a file in the catalogue, reads the rest of its tracks while it works",
         },
     },
+    greaseweazleReadOnly: {
+        type: ParamTypes.BOOL,
+        localToPage: true,
+        stored: true,
+        default: true,
+        field: {
+            type: "check",
+            section: "greaseweazle",
+            heading: "Writing",
+            label: "Read only",
+            live: true,
+            hint: "Untick to write back to the real discs what the emulated machine saves on them",
+        },
+    },
     greaseweazleTracks: {
         type: ParamTypes.STRING,
         localToPage: true,

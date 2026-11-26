@@ -30,6 +30,8 @@ describe("Greaseweazle", () => {
         });
         expect(gw.canRead("fm")).toBe(true);
         expect(gw.canRead("mfm")).toBe(true);
+        expect(gw.canWrite("fm")).toBe(true);
+        expect(gw.canWrite("mfm")).toBe(true);
         expect(gw.description).toBe("Greaseweazle Logical 2.03");
     });
 
@@ -40,6 +42,7 @@ describe("Greaseweazle", () => {
         const { gw } = await opened({ protocol });
         expect(gw.canRead("fm")).toBe(false);
         expect(gw.canRead("mfm")).toBe(false);
+        expect(gw.canWrite("fm")).toBe(false);
         expect(gw.description).toBe(description);
     });
 
@@ -80,6 +83,48 @@ describe("Greaseweazle", () => {
         expect(request.cmd).toBe(64);
         expect(request.args).toEqual([1, 0, 300 & 0xff, 300 >> 8, 12, 1, 0, 16, 1, 2]);
         expect(fake.trackReads.at(-1)).toMatchObject({ encoding: "mfm", rateKbps: 300 });
+    });
+
+    it("writes a track, sending the request, the sector IDs and then their data as the protocol lays out", async () => {
+        const { fake, gw } = await opened();
+        const sectors = [3, 0, 7].map((r) => ({ c: 5, h: 0, r, deleted: r === 7, data: new Uint8Array(256).fill(r) }));
+        const result = await gw.run(async () => {
+            await gw.select(0);
+            await gw.seek(5);
+            await gw.head(1);
+            return gw.writeTrack("fm", { sectors, gap4a: 16, gap2: 11, gap3: 16 });
+        });
+        const request = fake.commands.findLast((c) => c.cmd === 66);
+        // encoding FM, flags, rate 0, nr_sectors, size_code, gap4a, gap1, gap2, gap3, gap_byte, reserved
+        expect(request.args).toEqual([0, 0, 0, 0, 3, 1, 16, 0, 11, 16, 0xff, 0]);
+        expect(result).toEqual({ trackBytes: 3050, indexUs: 200000, elapsedUs: 400000 });
+        const written = fake.sectorsOn(0, 5, 1);
+        expect(written.map(({ c, h, r, n }) => [c, h, r, n])).toEqual([
+            [5, 0, 3, 1],
+            [5, 0, 0, 1],
+            [5, 0, 7, 1],
+        ]);
+        expect(written.map((s) => s.status ?? SectorStatus.ok)).toEqual([0, 0, SectorStatus.deleted]);
+        expect(written[2].data).toEqual(sectors[2].data);
+        expect(fake.trackWrites[0].gaps.gapByte).toBe(0xff);
+    });
+
+    it.each([
+        {
+            refusal: "a write protected disc",
+            fake: { writeProtected: true },
+            data: [256],
+            error: "Disc is write protected",
+        },
+        { refusal: "sectors of different sizes", fake: {}, data: [256, 512], error: "all the same size" },
+        { refusal: "a sector of no size the firmware knows", fake: {}, data: [300], error: "not a sector size" },
+    ])("refuses to write $refusal", async ({ fake: options, data, error }) => {
+        const { fake, gw } = await opened(options);
+        const sectors = data.map((bytes, r) => ({ c: 0, h: 0, r, data: new Uint8Array(bytes) }));
+        await expect(gw.run(() => gw.writeTrack("mfm", { sectors, gap4a: 60, gap2: 22, gap3: 57 }))).rejects.toThrow(
+            error,
+        );
+        expect(fake.trackWrites).toEqual([]);
     });
 
     it("reports what the firmware refused", async () => {

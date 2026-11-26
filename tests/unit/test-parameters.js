@@ -92,6 +92,7 @@ describe("Parameters", () => {
             "greaseweazleDrive0",
             "greaseweazleDrive1",
             "greaseweazleReadAhead",
+            "greaseweazleReadOnly",
             "greaseweazleTracks",
             "keyLayout",
             "palPersistenceMs",
@@ -125,7 +126,13 @@ describe("Parameters", () => {
             },
             ["audioOutput", "speakerAmount"],
             ["microphoneChannel"],
-            ["greaseweazleDrive0", "greaseweazleDrive1", "greaseweazleReadAhead", "greaseweazleTracks"],
+            [
+                "greaseweazleDrive0",
+                "greaseweazleDrive1",
+                "greaseweazleReadAhead",
+                "greaseweazleReadOnly",
+                "greaseweazleTracks",
+            ],
             ["mouseJoystickEnabled"],
             ["speechOutput"],
         ]);

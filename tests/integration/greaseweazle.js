@@ -6,6 +6,8 @@ import { GreaseweazleDisc, GreaseweazleUnit } from "../../src/greaseweazle-disc.
 import { FakeGreaseweazle, adfsSectors, dfsSectors } from "../helpers/fake-greaseweazle.js";
 
 const SectorSize = 256;
+// The last track written reaches the disc when the motor stops, a couple of seconds after the prompt is back.
+const UntilMotorStops = 3 * 2000000;
 const DfsSectors = 80 * 10;
 
 /** A DFS disc holding one sector long file, `name`, at `fileSector`, loading at &3000. */
@@ -79,13 +81,31 @@ function adfsImage(name, fill) {
     return data;
 }
 
+/** Whether every sector on the first `tracks` tracks of the fake's disc is as jsbeeb's copy has it. */
+const matchesCopy = (fake, disc, tracks) =>
+    [...Array(tracks).keys()].every((track) =>
+        disc
+            .getTrack(false, track)
+            .findSectors()
+            .every(({ sectorNumber, sectorData }) => {
+                const real = fake.sectorsOn(0, track, 0).find((s) => s.r === sectorNumber);
+                return real?.data.every((byte, i) => byte === sectorData[i]);
+            }),
+    );
+
+/** Whether the fake was sent the same track twice in a row, which one Write Track per visit never does. */
+const writesTrackTwiceRunning = (fake) =>
+    fake.trackWrites.some((w, i, all) => i > 0 && w.cylinder === all[i - 1].cylinder && w.head === all[i - 1].head);
+
+const SequentialWrites = 'F%=OPENOUT"SEQ":FOR I%=1 TO 3000:BPUT#F%,I%:NEXT:CLOSE#F%';
+
 const units = [];
 
 afterEach(async () => {
     while (units.length) await units.pop().stop();
 });
 
-async function machineReading(model, fake) {
+async function machineReading(model, fake, { writeable = false } = {}) {
     const testMachine = new TestMachine(model);
     await testMachine.initialise();
     const greaseweazle = new Greaseweazle(fake);
@@ -93,12 +113,16 @@ async function machineReading(model, fake) {
     const unit = new GreaseweazleUnit(greaseweazle);
     units.push(unit);
     const { fdc } = testMachine.processor;
-    fdc.loadDisc(0, new GreaseweazleDisc({ unit, drive: "A", discDrive: fdc.drives[0] }));
+    const disc = new GreaseweazleDisc({ unit, drive: "A", discDrive: fdc.drives[0], writeable });
+    fdc.loadDisc(0, disc);
     await testMachine.runUntilInput();
     const seen = [];
     testMachine.captureText((element) => seen.push(element.text));
-    return { testMachine, seen };
+    return { testMachine, seen, disc };
 }
+
+// ADFS keeps a file's attributes in the top bits of its name.
+const textOf = (sectors, r) => String.fromCharCode(...sectors.find((s) => s.r === r).data.map((b) => b & 0x7f));
 
 describe("reading a real disc through a Greaseweazle", function () {
     it("lets DFS 1.2 on the 8271 catalogue and load from it, with an FM Read Track", async () => {
@@ -136,5 +160,83 @@ describe("reading a real disc through a Greaseweazle", function () {
 
         expect(seen.at(-1).trim()).toBe(`${fill}`);
         expect(new Set(fake.trackReads.map((r) => r.encoding))).toEqual(new Set(["mfm"]));
+    });
+
+    it("lets DFS 1.2 on the 8271 save a file to it, with FM Write Tracks", async () => {
+        const fake = new FakeGreaseweazle();
+        fake.insert(0, dfsSectors(dfsImage("REAL", 10 * 40 + 3, 0x5a)));
+        const { testMachine, disc } = await machineReading("B-DFS1.2", fake, { writeable: true });
+
+        await testMachine.type("FOR I%=0 TO 255:I%?&3000=I%:NEXT");
+        await testMachine.runUntilInput();
+        await testMachine.type("*SAVE SAVED 3000+100");
+        await testMachine.runUntilInput();
+        await testMachine.runFor(UntilMotorStops);
+        await disc.settled();
+
+        expect(new Set(fake.trackWrites.map((w) => w.encoding))).toEqual(new Set(["fm"]));
+        const catalogue = fake.sectorsOn(0, 0, 0);
+        const names = textOf(catalogue, 0);
+        const entry = 8 * [1, 2].find((i) => names.startsWith("SAVED", 8 * i));
+        const entries = catalogue.find((s) => s.r === 1).data;
+        expect(entries[5]).toBe(2 * 8);
+        const fileSector = entries[entry + 7] | ((entries[entry + 6] & 3) << 8);
+        const file = fake.sectorsOn(0, Math.floor(fileSector / 10), 0).find((s) => s.r === fileSector % 10);
+        expect(file.data).toEqual(Uint8Array.from({ length: 256 }, (_, i) => i));
+    });
+
+    it("lets ADFS on the 1770 save a file to it, with MFM Write Tracks", async () => {
+        const fake = new FakeGreaseweazle();
+        fake.insert(0, adfsSectors(adfsImage("REAL", 0xa7)));
+        const { testMachine, disc } = await machineReading("B1770A", fake, { writeable: true });
+
+        await testMachine.type("*CAT");
+        await testMachine.runUntilInput();
+        await testMachine.type("*SAVE SAVED 3000+100");
+        await testMachine.runUntilInput();
+        await testMachine.runFor(UntilMotorStops);
+        await disc.settled();
+
+        expect(new Set(fake.trackWrites.map((w) => w.encoding))).toEqual(new Set(["mfm"]));
+        expect(textOf(fake.sectorsOn(0, 0, 0), AdfsRootSector)).toContain("SAVED");
+
+        // ADFS writes a file a sector at a time, and goes back to track 0 for its map and directory as the file
+        // grows, so a track can be written on each of several visits.
+        await testMachine.type(SequentialWrites);
+        await testMachine.runUntilInput();
+        await testMachine.runFor(UntilMotorStops);
+        await disc.settled();
+        expect(matchesCopy(fake, disc, 2)).toBe(true);
+    });
+
+    describe("writing a DFS file of 250 sectors and changing bytes of it at random", () => {
+        it("writes each track once, and leaves the real disc as the emulated one", async () => {
+            const fake = new FakeGreaseweazle();
+            fake.insert(0, dfsSectors(dfsImage("REAL", 790, 0x5a)));
+            const { testMachine, disc } = await machineReading("B-DFS1.2", fake, { writeable: true });
+            await testMachine.type("*SAVE BIG 1000+FA00");
+            await testMachine.runUntilInput();
+            await testMachine.runFor(UntilMotorStops);
+            await disc.settled();
+            const writes = fake.trackWrites.map((w) => w.cylinder);
+            // Track 0, written for the catalogue and for the file's first sectors, is sent once.
+            expect(writes).toEqual([...Array(26).keys()]);
+            expect(matchesCopy(fake, disc, 26)).toBe(true);
+
+            await testMachine.type('F%=OPENUP"BIG":FOR I%=1 TO 8:PTR#F%=RND(64000):BPUT#F%,I%:NEXT:CLOSE#F%');
+            await testMachine.runUntilInput();
+            await testMachine.runFor(UntilMotorStops);
+            await disc.settled();
+            expect(fake.trackWrites.length).toBeGreaterThan(writes.length);
+            expect(matchesCopy(fake, disc, 26)).toBe(true);
+
+            // The DFS writes a file a sector at a time, two revolutions apart while BASIC fills its buffer.
+            await testMachine.type(SequentialWrites);
+            await testMachine.runUntilInput();
+            await testMachine.runFor(UntilMotorStops);
+            await disc.settled();
+            expect(writesTrackTwiceRunning(fake)).toBe(false);
+            expect(matchesCopy(fake, disc, 30)).toBe(true);
+        });
     });
 });

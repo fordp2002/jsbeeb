@@ -250,6 +250,7 @@ export class DiscDrive extends EventTarget {
 
     stopSpinning() {
         if (this._spinning) {
+            this._checkTrackNeedsWrite();
             this._noteSpeed();
             this._spinning = false;
             this.dispatchEvent(new Event("stopSpinning"));
@@ -257,8 +258,8 @@ export class DiscDrive extends EventTarget {
     }
 
     selectSide(isSideUpper) {
-        this._checkTrackNeedsWrite();
         if (isSideUpper === this._isSideUpper) return;
+        this._checkTrackNeedsWrite();
         const fraction = this.positionFraction;
         this._isSideUpper = isSideUpper;
         this.positionFraction = fraction;

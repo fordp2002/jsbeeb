@@ -29,9 +29,11 @@ const StatusDrq = 0x02;
 const StatusCrcError = 0x08;
 const StatusRecordNotFound = 0x10;
 const StatusDeletedMark = 0x20;
+const StatusWriteProtect = 0x40;
 
 const SeekCommand = 0x18;
 const ReadSectorCommand = 0x88;
+const WriteSectorCommand = 0xa8;
 
 const PollTicks = 16;
 const RevolutionTicks = 400000;
@@ -85,6 +87,7 @@ async function setup({
     sectors = dfsSectors(DfsImage),
     physicalTracks = 80,
     readAhead = false,
+    writeable = false,
     fake = new FakeGreaseweazle(),
 } = {}) {
     fake.insert(0, sectors);
@@ -106,6 +109,7 @@ async function setup({
         discDrive: drives[0],
         physicalTracks,
         readAhead,
+        writeable,
         hold: (reason) => {
             state.reasons.push(reason);
             state.maxHolds = Math.max(state.maxHolds, ++state.holds);
@@ -122,13 +126,15 @@ async function setup({
 }
 
 /**
- * Runs a command as the emulator would: whenever the disc holds the emulator for a track to arrive, time
- * stands still until it has.
+ * Runs a command as the emulator would: whenever the disc holds the emulator for a track to arrive or be written,
+ * time stands still until it has. The command is given the bytes of `toWrite`, or its bytes are read.
  */
-async function runCommand({ fdc, scheduler, state }, command) {
+async function runCommand({ fdc, scheduler, state }, command, toWrite = null) {
     const bytes = [];
     const takeByte = () => {
-        if (fdc.read(StatusRegister) & StatusDrq) bytes.push(fdc.read(DataRegister));
+        if (!(fdc.read(StatusRegister) & StatusDrq)) return;
+        if (toWrite) fdc.write(DataRegister, toWrite.shift() ?? 0);
+        else bytes.push(fdc.read(DataRegister));
     };
     const start = scheduler.epoch;
     fdc.write(CommandRegister, command);
@@ -142,10 +148,11 @@ async function runCommand({ fdc, scheduler, state }, command) {
     return { bytes, status: fdc.read(StatusRegister) };
 }
 
-async function waitForMotorToStop({ scheduler, drives }) {
+async function waitForMotorToStop({ scheduler, drives, state }) {
     const start = scheduler.epoch;
     while (drives[0].spinning) {
         scheduler.polltime(PollTicks * 1000);
+        while (state.holds) await new Promise((resolve) => setTimeout(resolve, 0));
         if (scheduler.epoch - start > MaxCommandTicks) throw new Error("The motor never stopped");
     }
 }
@@ -157,6 +164,15 @@ async function readSector(machine, { control, track, sector }) {
     machine.fdc.write(TrackRegister, track);
     machine.fdc.write(SectorRegister, sector);
     return runCommand(machine, ReadSectorCommand);
+}
+
+async function writeSector(machine, { control, track, sector, data }) {
+    machine.fdc.write(0, control);
+    machine.fdc.write(DataRegister, track);
+    await runCommand(machine, SeekCommand);
+    machine.fdc.write(TrackRegister, track);
+    machine.fdc.write(SectorRegister, sector);
+    return runCommand(machine, WriteSectorCommand, [...data]);
 }
 
 describe("driveSelection", () => {
@@ -354,5 +370,104 @@ describe("GreaseweazleDisc", () => {
         await readSector(machine, { control: ControlFmDrive0, track: 7, sector: 0 });
         expect(machine.state.problems).toEqual(["The Greaseweazle went away"]);
         expect(machine.state.holds).toBe(0);
+    });
+
+    describe("writing", () => {
+        const newData = new Uint8Array(SectorBytes).map((_, i) => 255 - i);
+
+        it("writes the whole track back once the controller is done with it, the other sectors as they were read", async () => {
+            const machine = await setup({ writeable: true });
+            const { status } = await writeSector(machine, {
+                control: ControlFmDrive0,
+                track: 3,
+                sector: 7,
+                data: newData,
+            });
+            expect(status & StatusWriteProtect).toBe(0);
+            await waitForMotorToStop(machine);
+            await machine.disc.settled();
+            const [write] = machine.fake.trackWrites;
+            expect(write).toMatchObject({ encoding: "fm", unit: 0, cylinder: 3, head: 0 });
+            expect(write.gaps).toEqual({ gap4a: 16, gap1: 0, gap2: 11, gap3: 16, gapByte: 0xff });
+            expect(write.sectors.map((s) => s.r)).toEqual([...Array(10).keys()]);
+            expect(write.sectors[7].data).toEqual(newData);
+            expect(Array.from(write.sectors[6].data)).toEqual(dfsSector(3, 6));
+            expect(machine.state.reasons).toContain("writing track 3 to the Greaseweazle");
+            expect(machine.state.problems).toEqual([]);
+
+            const { bytes } = await readSector(machine, { control: ControlFmDrive0, track: 3, sector: 7 });
+            expect(bytes).toEqual(Array.from(newData));
+        });
+
+        it("keeps a written track through later revolutions and writes it once, when the head leaves it", async () => {
+            const machine = await setup({ writeable: true });
+            await writeSector(machine, { control: ControlFmDrive0, track: 3, sector: 7, data: newData });
+            machine.scheduler.polltime(3 * RevolutionTicks);
+            await writeSector(machine, { control: ControlFmDrive0, track: 3, sector: 8, data: newData });
+            machine.scheduler.polltime(3 * RevolutionTicks);
+            await machine.disc.settled();
+            expect(machine.fake.trackWrites).toEqual([]);
+            await readSector(machine, { control: ControlFmDrive0, track: 4, sector: 0 });
+            await machine.disc.settled();
+            const writes = machine.fake.trackWrites;
+            expect(writes.map((w) => w.cylinder)).toEqual([3]);
+            expect([7, 8].map((r) => writes[0].sectors[r].data)).toEqual([newData, newData]);
+            const sent = machine.fake.commands.filter((c) => c.trackRead || c.trackWrite?.sectors);
+            expect(sent.map((c) => (c.trackRead ? `read ${c.trackRead.cylinder}` : "write"))).toEqual([
+                "read 3",
+                "write",
+                "read 4",
+            ]);
+        });
+
+        it("writes an ADFS track back as MFM, with Acorn's MFM gaps", async () => {
+            const machine = await setup({ sectors: adfsSectors(AdfsImage), writeable: true });
+            await writeSector(machine, { control: ControlMfmDrive0Side1, track: 12, sector: 15, data: newData });
+            machine.fdc.write(0, ControlMfmDrive0);
+            machine.scheduler.polltime(PollTicks);
+            await machine.disc.settled();
+            const [write] = machine.fake.trackWrites;
+            expect(write).toMatchObject({ encoding: "mfm", cylinder: 12, head: 1 });
+            expect(write.gaps).toEqual({ gap4a: 60, gap1: 0, gap2: 22, gap3: 57, gapByte: 0x4e });
+            expect(write.sectors.map((s) => [s.h, s.r])).toEqual([...Array(16).keys()].map((r) => [1, r]));
+            expect(write.sectors[15].data).toEqual(newData);
+        });
+
+        it("is write protected unless asked to write", async () => {
+            const machine = await setup();
+            const { status } = await writeSector(machine, {
+                control: ControlFmDrive0,
+                track: 3,
+                sector: 7,
+                data: newData,
+            });
+            expect(status & StatusWriteProtect).toBe(StatusWriteProtect);
+            await waitForMotorToStop(machine);
+            expect(machine.fake.trackWrites).toEqual([]);
+        });
+
+        it("becomes write protected when the real disc is, and says the track was not written", async () => {
+            const machine = await setup({ writeable: true, fake: new FakeGreaseweazle({ writeProtected: true }) });
+            await writeSector(machine, { control: ControlFmDrive0, track: 2, sector: 0, data: newData });
+            await waitForMotorToStop(machine);
+            await machine.disc.settled();
+            expect(machine.state.problems).toEqual([
+                "Track 2 was not written to the real disc: Disc is write protected",
+            ]);
+            expect(machine.disc.writeProtected).toBe(true);
+        });
+
+        it("leaves a track it cannot write as it is on the real disc, saying why", async () => {
+            const sectors = dfsSectors(DfsImage);
+            sectors.find((s) => s.cylinder === 4 && s.sector.r === 2).sector.status = SectorStatus.dataCrcError;
+            const machine = await setup({ sectors, writeable: true });
+            await writeSector(machine, { control: ControlFmDrive0, track: 4, sector: 5, data: newData });
+            await waitForMotorToStop(machine);
+            await machine.disc.settled();
+            expect(machine.fake.trackWrites).toEqual([]);
+            expect(machine.state.problems).toEqual([
+                "Track 4 was not written to the real disc: sector 2 has a CRC error",
+            ]);
+        });
     });
 });
