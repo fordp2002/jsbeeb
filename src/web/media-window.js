@@ -7,6 +7,7 @@ import {
     Sources,
     compareForQuery,
     describeBrowserDisc,
+    describeRealDisc,
     matchesQuery,
     sourceName,
     sourceOf,
@@ -105,6 +106,7 @@ export class MediaWindow {
         visualiser,
         autoboot,
         driveSource,
+        realDiscs = null,
         machineSwitch,
         arrangement,
     }) {
@@ -116,6 +118,7 @@ export class MediaWindow {
         this.visualiser = visualiser;
         this.autoboot = autoboot;
         this.driveSource = driveSource;
+        this.realDiscs = realDiscs;
         this.machineSwitch = machineSwitch;
 
         this.panel = document.getElementById("media-panel");
@@ -182,6 +185,11 @@ export class MediaWindow {
                 button.hidden = true;
             this.list.newDisc.hidden = true;
             this.list.connect.hidden = true;
+        }
+        this.list.realDisc.hidden = !this.model.hasDiscDrives || !realDiscs;
+        if (realDiscs && !realDiscs.isAvailable) {
+            this.list.realDisc.disabled = true;
+            this.list.realDisc.title = "Real discs need Web Serial, which Chrome, Edge and the jsbeeb desktop app have";
         }
         this.list.autoboot.closest("label").hidden = !this.bootable;
         this.showDeck(!this.model.hasDiscDrives);
@@ -374,6 +382,9 @@ export class MediaWindow {
             report: section.querySelector(".bay-report"),
             notes: section.querySelector(".bay-notes"),
             radios: [...pitch.querySelectorAll("input")],
+            protect: section.querySelector(".bay-protect"),
+            protectBox: section.querySelector(".bay-protect-box"),
+            saveMenu: section.querySelector(".bay-save").closest(".dropdown"),
             watched: null,
             onTrackWrite: (isSideUpper, trackNum) => {
                 if (!isSideUpper && trackNum === 0) this.showSticker(bay);
@@ -406,6 +417,10 @@ export class MediaWindow {
         section.querySelector(".bay-save-hfe").addEventListener("click", () => this.drives.downloadHfe(driveIndex));
         section.querySelector(".bay-save-drive").addEventListener("click", () => this.offerCopyToDrive(driveIndex));
         bay.save.title = `Download drive ${driveIndex}'s disc as an image`;
+        bay.protectBox.addEventListener("change", () => {
+            this.realDiscs.setWriteProtected(driveIndex, bay.protectBox.checked);
+            this.renderDrive(driveIndex);
+        });
         bay.surface.title = `Open the disc surface window on drive ${driveIndex}`;
         bay.surface.addEventListener("click", () => this.visualiser.openOn(driveIndex));
         bay.report.title = `Open the disc surface window on drive ${driveIndex}, listing what is odd about the disc`;
@@ -481,6 +496,7 @@ export class MediaWindow {
             newDiscName: document.getElementById("media-new-disc-name"),
             newDiscDriveOption: document.getElementById("media-new-disc-drive-option"),
             connect: document.getElementById("media-connect-drive"),
+            realDisc: document.getElementById("media-real-disc"),
             descriptors: [],
             failures: [],
             latest: null,
@@ -535,6 +551,9 @@ export class MediaWindow {
         list.autoboot.checked = true;
         list.autoboot.addEventListener("change", () => this.renderList());
         list.newDisc.addEventListener("click", () => this.showDiscForm({ copyFrom: null }));
+        list.realDisc.addEventListener("click", () =>
+            this.loadDisc(this.targetDrive, describeRealDisc("auto"), { entry: "real" }),
+        );
         document.getElementById("media-new-disc-cancel").addEventListener("click", () => {
             list.newDiscForm.hidden = true;
             list.search.focus();
@@ -1043,6 +1062,10 @@ export class MediaWindow {
         bay.section.dataset.state = busy ? "busy" : disc ? "loaded" : "empty";
         for (const radio of bay.radios) radio.checked = radio.value === tracks;
         for (const control of [bay.save, bay.surface, bay.report]) control.disabled = !disc || !!busy;
+        const isReal = !!disc && !busy && !!this.realDiscs?.holdsRealDisc(driveIndex);
+        // A real disc has only the tracks read so far to download; it is its own copy.
+        bay.saveMenu.hidden = isReal;
+        bay.protect.hidden = !isReal;
         this.showNotes(bay, busy ? [] : (disc?.loadNotes ?? []));
         bay.eject.disabled = !!busy;
         bay.fail.textContent = failureWords(failed);
@@ -1073,11 +1096,14 @@ export class MediaWindow {
             this.showSticker(bay);
             bay.sub.textContent = [`${tracks} track`, sides, source].filter(Boolean).join(" · ");
             bay.status.textContent = [`${tracks}T`, sides, source].filter(Boolean).join(" · ");
-            bay.kept.textContent = disc.savesChanges ? "· keeps changes" : "· changes are not being kept";
-            bay.kept.classList.toggle("warn", !disc.savesChanges);
-            bay.kept.title = disc.savesChanges
-                ? "Writes to this disc are saved where it came from"
-                : "Writes to this disc are lost when the page reloads; use Save to keep a copy";
+            if (isReal) this.showWriteProtect(bay, disc);
+            else {
+                bay.kept.textContent = disc.savesChanges ? "· keeps changes" : "· changes are not being kept";
+                bay.kept.classList.toggle("warn", !disc.savesChanges);
+                bay.kept.title = disc.savesChanges
+                    ? "Writes to this disc are saved where it came from"
+                    : "Writes to this disc are lost when the page reloads; use Save to keep a copy";
+            }
             bay.eject.title = `Eject ${name} from drive ${driveIndex}`;
             bay.slot.title = `${name} is in drive ${driveIndex}; click to pick something else for it`;
             bay.barName.textContent = name;
@@ -1085,6 +1111,21 @@ export class MediaWindow {
             readout.title = `Drive ${driveIndex} holds ${name}, ${tracks} track. Click to open the media window`;
         }
         this.showSummary();
+    }
+
+    /** A real disc's write-protect tab, and what it means for the machine's writes. */
+    showWriteProtect(bay, disc) {
+        const canWrite = this.realDiscs.canWrite;
+        bay.protectBox.checked = disc.writeProtected;
+        bay.protectBox.disabled = !canWrite;
+        bay.protect.title = canWrite
+            ? "Unticked, what the machine saves is written to the real disc"
+            : "This Greaseweazle's firmware cannot write discs";
+        bay.kept.textContent = disc.writeProtected ? "· write protected" : "· writes go to the real disc";
+        bay.kept.classList.toggle("warn", !disc.writeProtected);
+        bay.kept.title = disc.writeProtected
+            ? "The machine sees the disc as write protected"
+            : "What the machine saves is written to the real disc, once the drive is done with each track";
     }
 
     /** What loading the disc found out, oddities picked out. */

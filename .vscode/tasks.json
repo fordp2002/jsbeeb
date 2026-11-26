@@ -11,6 +11,25 @@
         "reveal": "always",
         "panel": "dedicated"
       }
+    },
+    {
+      "label": "Start web version",
+      "detail": "Runs the development server (npm start); open the Local address it prints in Chrome or Edge",
+      "type": "npm",
+      "script": "start",
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": { "regexp": "^__never_matches__$" },
+        "background": {
+          "beginsPattern": "VITE",
+          "endsPattern": "Local:"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     }
   ]
 }

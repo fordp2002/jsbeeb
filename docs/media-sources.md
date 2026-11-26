@@ -59,7 +59,11 @@ served (`route`) and which source it counts as. A reference with no schema is a 
 the built-in folder. Archive sources register their fetcher with `MediaResolver.addSource(schema,
 fetcher)`, and a route that is just "bytes by path" (`hfe`, `bitshifters`) needs nothing more than
 its `case` in `resolve`. A route that only rewrites the reference as a URL (`github`) loads it the
-way the `url` route does and registers nothing, so every resolver can load it.
+way the `url` route does and registers nothing, so every resolver can load it. Two routes make a
+disc rather than fetch bytes, so `MediaLoader.addSource` keeps their fetchers itself: Google Drive's
+(registered as `drive`, for `gd:` references) and `greaseweazle`'s, the real disc in a drive on a
+Greaseweazle. A real disc is made for the drive it is loaded into, so its fetcher is the one given
+the drive's index, and it has no lister (see [greaseweazle.md](greaseweazle.md)).
 
 ## The Bitshifters manifest
 

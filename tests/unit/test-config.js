@@ -344,7 +344,7 @@ describe("the Settings form", () => {
     const Changed =
         "?model=Master&keyLayout=natural&displayMode=pal&coProcessor=true&tubeCpuMultiplier=2&hasEconet=true" +
         "&hasVideoNula=true" +
-        "&audioOutput=board&speakerAmount=0.5&microphoneChannel=1&greaseweazleReadAhead=true&greaseweazleReadOnly=false" +
+        "&audioOutput=board&speakerAmount=0.5&microphoneChannel=1&greaseweazleReadAhead=true" +
         "&mouseJoystickEnabled=true&speechOutput=true";
 
     const shown = (control) =>
@@ -405,33 +405,12 @@ describe("the Settings form", () => {
                 disabled: false,
             },
             {
-                id: "greaseweazleDrive0Dropdown",
+                id: "greaseweazleDriveDropdown",
                 label:
-                    "Drive 0 (:0 and :2):(reads the real disc in a drive on a Greaseweazle, which needs " +
-                    "Greaseweazle Logical firmware)",
+                    "Real discs:(the Greaseweazle's drive a real disc is read from: Real disc in the media window " +
+                    "puts one in)",
                 type: "button",
-                value: "Not mapped: use disc images",
-                disabled: false,
-            },
-            {
-                id: "greaseweazleDrive1Dropdown",
-                label: "Drive 1 (:1 and :3):",
-                type: "button",
-                value: "Not mapped: use disc images",
-                disabled: false,
-            },
-            {
-                id: "greaseweazleReadAhead",
-                label: "Read the rest of a DFS file ahead",
-                type: "checkbox",
-                value: true,
-                disabled: false,
-            },
-            {
-                id: "greaseweazleReadOnly",
-                label: "Read only",
-                type: "checkbox",
-                value: false,
+                value: "Auto: the drive with a disc in it",
                 disabled: false,
             },
             {
@@ -439,6 +418,13 @@ describe("the Settings form", () => {
                 label: "Greaseweazle drives:",
                 type: "button",
                 value: "80 track drives",
+                disabled: false,
+            },
+            {
+                id: "greaseweazleReadAhead",
+                label: "Read the rest of a DFS file ahead",
+                type: "checkbox",
+                value: true,
                 disabled: false,
             },
             {
@@ -544,14 +530,7 @@ describe("the Settings form", () => {
         document.querySelector('.model-menu a[data-target="Master"]').click();
         document.querySelector('.key-layout-menu a[data-value="natural"]').click();
         document.querySelector('.microphone-channel-option[data-value="1"]').click();
-        const checks = [
-            "coProcessor",
-            "hasEconet",
-            "greaseweazleReadAhead",
-            "greaseweazleReadOnly",
-            "mouseJoystickEnabled",
-            "speechOutput",
-        ];
+        const checks = ["coProcessor", "hasEconet", "greaseweazleReadAhead", "mouseJoystickEnabled", "speechOutput"];
         for (const id of checks) document.getElementById(id).click();
         const tube = document.getElementById("tubeCpuMultiplier");
         tube.value = 2;

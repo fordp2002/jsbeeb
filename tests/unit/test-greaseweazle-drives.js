@@ -5,21 +5,21 @@ import { afterEach, describe, it, expect } from "vitest";
 import { Scheduler } from "../../src/scheduler.js";
 import { WdFdc, WdFdcVariant } from "../../src/wd-fdc.js";
 import { DiscDrive } from "../../src/disc-drive.js";
-import { Disc, DiscConfig } from "../../src/disc.js";
 import { fake6502 } from "../../src/fake6502.js";
 import { GreaseweazleDisc } from "../../src/greaseweazle-disc.js";
 import { GreaseweazleDrives } from "../../src/web/greaseweazle-drives.js";
 import { Drives } from "../../src/web/drives.js";
-import { MediaSlots } from "../../src/web/media-slots.js";
+import { MediaLoader } from "../../src/web/media-loader.js";
+import { describeRealDisc } from "../../src/web/media-catalogue.js";
 import { DriveTracks } from "../../src/url-params.js";
 import { FakeGreaseweazle } from "../helpers/fake-greaseweazle.js";
-import { fakeUrlState } from "./helpers.js";
+import { domFromIndexHtml, fakeUrlState, teardownDom } from "./helpers.js";
 
-/** The few settings the drives follow, announcing changes as Settings does. */
+/** The few settings the real discs follow, announcing changes as Settings does. */
 class FakeSettings extends EventTarget {
     constructor(values) {
         super();
-        Object.assign(this, { greaseweazleDrive0: "off", greaseweazleDrive1: "off", greaseweazleTracks: "80" }, values);
+        Object.assign(this, { greaseweazleTracks: "80", greaseweazleReadAhead: false }, values);
     }
 
     on(name, listener) {
@@ -32,11 +32,12 @@ class FakeSettings extends EventTarget {
     }
 }
 
-/** navigator.serial, with the ports the user has already allowed and the one they would choose if asked. */
+/** navigator.serial, with the ports the user has already allowed and what choosing one does. */
 class FakeSerial {
-    constructor({ granted = [], chosen = null } = {}) {
+    constructor({ granted = [], chosen = null, refusal = "NotFoundError" } = {}) {
         this.granted = granted;
         this.chosen = chosen;
+        this.refusal = refusal;
         this.requests = [];
     }
 
@@ -46,23 +47,25 @@ class FakeSerial {
 
     async requestPort(options) {
         this.requests.push(options);
-        if (!this.chosen) throw Object.assign(new Error("No port selected by the user."), { name: "NotFoundError" });
+        if (!this.chosen) throw Object.assign(new Error("No port selected by the user."), { name: this.refusal });
         this.granted.push(this.chosen);
         return this.chosen;
     }
 }
 
-const mappings = [];
+const pages = [];
 
 afterEach(async () => {
-    while (mappings.length) {
-        const drives = mappings.pop();
-        drives.settings.set({ greaseweazleDrive0: "off", greaseweazleDrive1: "off" });
-        await drives.apply();
+    while (pages.length) {
+        const { slots, realDiscs } = pages.pop();
+        for (const slot of slots.driveSlots) slots.eject(slot);
+        await realDiscs._closing;
     }
+    teardownDom();
 });
 
 function setup({ settings = {}, serial = new FakeSerial({ granted: [new FakeGreaseweazle()] }) } = {}) {
+    domFromIndexHtml("econetfs", "paste-text");
     const cpu = fake6502();
     const scheduler = new Scheduler();
     const discDrives = [
@@ -70,100 +73,191 @@ function setup({ settings = {}, serial = new FakeSerial({ granted: [new FakeGrea
         new DiscDrive(1, scheduler, cpu.peripheralCyclesPerSecond),
     ];
     const fdc = new WdFdc(cpu, scheduler, discDrives, WdFdcVariant.wd1770);
-    const urlState = fakeUrlState("?disc1=elite.ssd");
-    const driveTracks = [DriveTracks.auto, DriveTracks.auto];
-    const pageDrives = new Drives({ fdc, hasDiscDrives: true, driveTracks, confirm: () => {}, urlState });
-    const slots = new MediaSlots({ loader: {}, drives: pageDrives, processor: { fdc }, urlState });
+    const urlState = fakeUrlState();
+    const drives = new Drives({
+        fdc,
+        hasDiscDrives: true,
+        driveTracks: [DriveTracks.auto, DriveTracks.auto],
+        confirm: () => {},
+        urlState,
+    });
+    const media = new MediaLoader({
+        processor: { fdc, tapeInterface: { setTape: () => {} } },
+        model: { isAtom: false, hasDiscDrives: true },
+        drives,
+        urlState,
+        modals: { hide: () => {} },
+        isSnapshotFile: () => false,
+        loadSnapshot: () => {},
+    });
     const notices = [];
-    const drives = new GreaseweazleDrives({
+    const realDiscs = new GreaseweazleDrives({
         settings: new FakeSettings(settings),
-        slots,
+        media,
+        drives,
         hold: () => () => {},
         serial,
         notify: (message, options) => notices.push({ message, ...options }),
     });
-    mappings.push(drives);
-    return { drives, fdc, slots, urlState, serial, notices };
+    const { slots } = media;
+    pages.push({ slots, realDiscs });
+    const putIn = (driveIndex, drive) => slots.load(slots.drive(driveIndex), describeRealDisc(drive));
+    return { realDiscs, fdc, slots, urlState, serial, notices, putIn };
 }
 
 describe("GreaseweazleDrives", () => {
-    it("leaves the drives alone and connects to nothing while none is mapped", async () => {
-        const { drives, fdc, serial } = setup();
-        const image = new Disc(true, new DiscConfig(), "mine.ssd");
-        fdc.loadDisc(0, image);
-        await drives.apply();
-        expect(fdc.drives[0].disc).toBe(image);
-        expect(drives.unit).toBeNull();
-        expect(serial.granted[0].opened).toEqual([]);
+    it("puts the real disc a greaseweazle: reference names in the drive it is loaded into, write protected", async () => {
+        const { realDiscs, fdc, slots, urlState, putIn } = setup();
+        expect(await putIn(0, "1")).toBe("loaded");
+        const disc = fdc.drives[0].disc;
+        expect(disc).toBeInstanceOf(GreaseweazleDisc);
+        expect(disc.drive).toBe("1");
+        expect(disc.writeProtected).toBe(true);
+        expect(realDiscs.holdsRealDisc(0)).toBe(true);
+        expect(realDiscs.holdsRealDisc(1)).toBe(false);
+        // Named in the URL and among the recent media, as an image would be, so a reload puts it back.
+        expect(urlState.params.disc1).toBe("greaseweazle:1");
+        expect(slots.recent.read().map(({ ref }) => ref)).toContain("greaseweazle:1");
+        expect(realDiscs.status).toBe("Greaseweazle Logical 2.03 connected");
     });
 
-    it("puts the real disc in the drive the setting maps, through a Greaseweazle already allowed", async () => {
-        const { drives, fdc, slots, urlState } = setup({ settings: { greaseweazleDrive0: "1" } });
-        await drives.apply();
-        expect(fdc.drives[1].disc).toBeFalsy();
-        expect(fdc.drives[0].disc).toBeInstanceOf(GreaseweazleDisc);
-        expect(fdc.drives[0].disc.drive).toBe("1");
-        // The page shows the real disc as what the drive holds, and the URL no longer names the image it replaced.
-        expect(slots.drive(0).media).toBe(fdc.drives[0].disc);
-        expect(urlState.params.disc1).toBeUndefined();
-        expect(drives.status).toBe("Greaseweazle Logical 2.03: drive 0 reads its drive 1");
-    });
-
-    it("maps both drives to one Greaseweazle", async () => {
-        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "0", greaseweazleDrive1: "1" } });
-        await drives.apply();
+    it("puts real discs in both drives through one Greaseweazle, and lets it go once neither holds one", async () => {
+        const { realDiscs, fdc, slots, serial, putIn } = setup();
+        await putIn(0, "0");
+        await putIn(1, "1");
         expect(fdc.drives.map((d) => d.disc.drive)).toEqual(["0", "1"]);
         expect(fdc.drives[0].disc.unit).toBe(fdc.drives[1].disc.unit);
+        slots.eject(slots.drive(0));
+        expect(realDiscs.unit).not.toBeNull();
+        slots.eject(slots.drive(1));
+        expect(realDiscs.unit).toBeNull();
+        expect(realDiscs.status).toBe("");
+        await realDiscs._closing;
+        await putIn(1, "1");
+        expect(fdc.drives[1].disc).toBeInstanceOf(GreaseweazleDisc);
+        expect(serial.granted[0].opened).toEqual([10000, 9600, 10000, 9600]);
     });
 
-    it("follows the settings as they change, giving the drive back empty when unmapped", async () => {
-        const { drives, fdc } = setup();
-        await drives.apply();
-        drives.settings.set({ greaseweazleDrive0: "A" });
-        await drives.apply();
-        expect(fdc.drives[0].disc.drive).toBe("A");
-        drives.settings.set({ greaseweazleDrive0: "off" });
-        await drives.apply();
-        expect(fdc.drives[0].disc).toBeFalsy();
-        expect(drives.unit).toBeNull();
-        expect(drives.status).toBe("");
+    describe("Auto", () => {
+        const gotek = (select) => ({ select, motor: null, disc: true });
+
+        it("puts in the drive with a disc, then for the other drive the next one, still named auto", async () => {
+            const fake = new FakeGreaseweazle({ wiring: [gotek(12), gotek(10)] });
+            const { fdc, urlState, putIn } = setup({ serial: new FakeSerial({ granted: [fake] }) });
+            expect(await putIn(0, "auto")).toBe("loaded");
+            expect(await putIn(1, "auto")).toBe("loaded");
+            expect(fdc.drives.map((d) => d.disc.drive)).toEqual(["0", "1"]);
+            expect(urlState.params.disc1).toBe("greaseweazle:auto");
+            expect(urlState.params.disc2).toBe("greaseweazle:auto");
+        });
+
+        it.each([
+            {
+                why: "no drive has a disc",
+                wiring: [],
+                other: false,
+                message: "No drive on the Greaseweazle has a disc",
+            },
+            {
+                why: "the only disc is in the other drive already",
+                wiring: [gotek(12)],
+                other: true,
+                message: "No other drive on the Greaseweazle has a disc",
+            },
+        ])("says so when $why", async ({ wiring, other, message }) => {
+            const fake = new FakeGreaseweazle({ wiring });
+            const { slots, putIn } = setup({ serial: new FakeSerial({ granted: [fake] }) });
+            if (other) expect(await putIn(1, "auto")).toBe("loaded");
+            expect(await putIn(0, "auto")).toBe("failed");
+            expect(slots.drive(0).failed.error.message).toMatch(message);
+        });
+
+        it("reads the drive Settings names instead of looking", async () => {
+            const fake = new FakeGreaseweazle({ wiring: [gotek(12), gotek(10)] });
+            const { fdc, putIn } = setup({
+                settings: { greaseweazleDrive: "1" },
+                serial: new FakeSerial({ granted: [fake] }),
+            });
+            await putIn(0, "auto");
+            expect(fdc.drives[0].disc.drive).toBe("1");
+            expect(fake.commands.some((c) => c.cmd === 7)).toBe(false);
+        });
     });
 
-    it("steps two emulated tracks at a time for a 40 track drive", async () => {
-        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "A", greaseweazleTracks: "40" } });
-        await drives.apply();
-        expect(fdc.drives[0].disc.physicalTracks).toBe(40);
+    it("lifts the write-protect tab of a real disc only while asked to", async () => {
+        const { realDiscs, fdc, putIn } = setup();
+        await putIn(0, "1");
+        const disc = fdc.drives[0].disc;
+        realDiscs.setWriteProtected(0, false);
+        expect(disc.writeProtected).toBe(false);
+        realDiscs.setWriteProtected(0, true);
+        expect(disc.writeProtected).toBe(true);
+    });
+
+    it("steps two emulated tracks at a time for a 40 track drive, following the setting", async () => {
+        const { realDiscs, fdc, putIn } = setup({ settings: { greaseweazleTracks: "40" } });
+        await putIn(0, "A");
+        const disc = fdc.drives[0].disc;
+        expect(disc.physicalTracks).toBe(40);
         expect(fdc.drives[0].tracksPerStep).toBe(2);
-        drives.settings.set({ greaseweazleDrive0: "off" });
-        await drives.apply();
-        expect(fdc.drives[0].tracksPerStep).toBe(1);
+        realDiscs.settings.set({ greaseweazleTracks: "80" });
+        expect(fdc.drives[0].disc).toBe(disc);
+        expect(disc.physicalTracks).toBe(80);
     });
 
-    it("reads ahead as the setting says, changing a mapped disc in place without reading it again", async () => {
-        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "A", greaseweazleReadAhead: true } });
-        await drives.apply();
+    it("reads ahead as the setting says, changing a real disc in place", async () => {
+        const { realDiscs, fdc, putIn } = setup({ settings: { greaseweazleReadAhead: true } });
+        await putIn(0, "A");
         const disc = fdc.drives[0].disc;
         expect(disc.readAhead).toBe(true);
-        drives.settings.set({ greaseweazleReadAhead: false });
-        expect(fdc.drives[0].disc).toBe(disc);
+        realDiscs.settings.set({ greaseweazleReadAhead: false });
         expect(disc.readAhead).toBe(false);
     });
 
-    it("is read only until the setting says otherwise, changing a mapped disc in place", async () => {
-        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "A" } });
-        await drives.apply();
-        const disc = fdc.drives[0].disc;
-        expect(disc.writeProtected).toBe(true);
-        expect(drives.status).toBe("Greaseweazle Logical 2.03: drive 0 reads its drive A");
-        drives.settings.set({ greaseweazleReadOnly: false });
-        expect(fdc.drives[0].disc).toBe(disc);
-        expect(disc.writeProtected).toBe(false);
-        expect(drives.status).toBe("Greaseweazle Logical 2.03: drive 0 reads and writes its drive A");
+    it("asks for the Greaseweazle when the browser has not been allowed one, then uses it", async () => {
+        const serial = new FakeSerial({ chosen: new FakeGreaseweazle() });
+        const { fdc, putIn } = setup({ serial });
+        expect(await putIn(0, "1")).toBe("loaded");
+        expect(serial.requests).toEqual([{ filters: [{ usbVendorId: 0x1209, usbProductId: 0x4d69 }] }]);
+        expect(fdc.drives[0].disc).toBeInstanceOf(GreaseweazleDisc);
+    });
+
+    it.each([
+        {
+            why: "a load with no click to choose the Greaseweazle, as a URL's at startup",
+            serial: () => new FakeSerial({ refusal: "SecurityError" }),
+            drive: "1",
+            message: "Choose the Greaseweazle: press Retry",
+        },
+        {
+            why: "no Greaseweazle chosen",
+            serial: () => new FakeSerial(),
+            drive: "1",
+            message: "No Greaseweazle was chosen",
+        },
+        { why: "a browser without Web Serial", serial: () => null, drive: "1", message: "need Web Serial" },
+        { why: "a drive no Greaseweazle has", serial: undefined, drive: "7", message: 'no Greaseweazle drive "7"' },
+    ])("fails, saying why, for $why", async ({ serial, drive, message }) => {
+        const { fdc, slots, putIn } = setup(serial ? { serial: serial() } : {});
+        expect(await putIn(0, drive)).toBe("failed");
+        expect(fdc.drives[0].disc).toBeFalsy();
+        expect(slots.drive(0).failed.error.message).toMatch(message);
+    });
+
+    it.each([
+        { firmware: "stock firmware", protocol: 0, named: "Greaseweazle v1.8." },
+        { firmware: "protocol 1 firmware", protocol: 1, named: "Greaseweazle v1.8 + logical 0.2 (protocol 1)." },
+    ])("warns that $firmware cannot read real discs", async ({ protocol, named }) => {
+        const serial = new FakeSerial({ granted: [new FakeGreaseweazle({ protocol })] });
+        const { notices, putIn } = setup({ serial });
+        await putIn(0, "A");
+        expect(notices.map((n) => n.message).join()).toMatch(`This is a ${named} Real discs need`);
     });
 
     it("asks before the page is left while a track written is still to reach the real disc", async () => {
-        const { drives, fdc } = setup({ settings: { greaseweazleDrive0: "A", greaseweazleReadOnly: false } });
-        await drives.apply();
+        const { realDiscs, fdc, putIn } = setup();
+        await putIn(0, "A");
+        realDiscs.setWriteProtected(0, false);
         const leaving = () => {
             const event = new Event("beforeunload", { cancelable: true });
             window.dispatchEvent(event);
@@ -174,41 +268,5 @@ describe("GreaseweazleDrives", () => {
         disc.writePulses(false, 0, 0, 0xffffffff);
         disc.flushWrites();
         expect(leaving()).toBe(true);
-    });
-
-    it("offers to choose the Greaseweazle when the browser has not been allowed one, then uses it", async () => {
-        const serial = new FakeSerial({ chosen: new FakeGreaseweazle() });
-        const { drives, fdc, notices } = setup({ settings: { greaseweazleDrive0: "A" }, serial });
-        await drives.apply();
-        expect(fdc.drives[0].disc).toBeFalsy();
-        expect(drives.status).toBe("Waiting for you to choose the Greaseweazle");
-        const offer = notices.find((n) => n.action);
-        expect(offer.action.label).toBe("Choose Greaseweazle...");
-        await offer.action.run();
-        expect(serial.requests).toEqual([{ filters: [{ usbVendorId: 0x1209, usbProductId: 0x4d69 }] }]);
-        expect(fdc.drives[0].disc).toBeInstanceOf(GreaseweazleDisc);
-    });
-
-    it("says so when the user chooses no Greaseweazle", async () => {
-        const { drives } = setup({ settings: { greaseweazleDrive0: "A" }, serial: new FakeSerial() });
-        await drives.apply();
-        await drives.choosePort();
-        expect(drives.status).toBe("No Greaseweazle was chosen");
-    });
-
-    it.each([
-        { firmware: "stock firmware", protocol: 0, named: "Greaseweazle v1.8." },
-        { firmware: "protocol 1 firmware", protocol: 1, named: "Greaseweazle v1.8 + logical 0.2 (protocol 1)." },
-    ])("warns that $firmware cannot read discs this way", async ({ protocol, named }) => {
-        const serial = new FakeSerial({ granted: [new FakeGreaseweazle({ protocol })] });
-        const { drives, notices } = setup({ settings: { greaseweazleDrive0: "A" }, serial });
-        await drives.apply();
-        expect(notices.map((n) => n.message).join()).toMatch(`This is a ${named} Reading discs from jsbeeb needs`);
-    });
-
-    it("explains that a browser without Web Serial cannot read real discs", async () => {
-        const { drives, notices } = setup({ settings: { greaseweazleDrive0: "A" }, serial: null });
-        await drives.apply();
-        expect(notices[0].message).toMatch("needs Web Serial");
     });
 });

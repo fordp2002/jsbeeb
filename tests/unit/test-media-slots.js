@@ -69,7 +69,7 @@ describe("MediaSlots", () => {
             const disc = ssd("elite.ssd");
             loader.loadDiscImage.mockResolvedValue(disc);
             expect(await slots.load(slots.drive(1), elite)).toBe("loaded");
-            expect(loader.loadDiscImage).toHaveBeenCalledWith("sth:Games/Elite.zip", "auto");
+            expect(loader.loadDiscImage).toHaveBeenCalledWith("sth:Games/Elite.zip", "auto", 1);
             expect(fdc.drives[1].disc).toBe(disc);
             expect(slots.drive(1).ref).toBe("sth:Games/Elite.zip");
             expect(urlState.params).toEqual({ disc2: "sth:Games/Elite.zip" });

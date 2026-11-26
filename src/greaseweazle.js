@@ -10,6 +10,8 @@ const Cmd = Object.freeze({
     seek: 2,
     head: 3,
     motor: 6,
+    readFlux: 7,
+    getFluxStatus: 9,
     select: 12,
     deselect: 13,
     setBusType: 14,
@@ -76,6 +78,13 @@ const InfoBytes = 32;
 const ResultBytes = 20;
 const SectorEntryBytes = 8;
 const WriteResultBytes = 16;
+// The flux stream: a byte of 1 to 249 is one interval, 250 to 254 starts a two-byte one, 255 an opcode with four
+// bytes after it, and 0 ends the stream (no other byte is ever 0).
+const FluxEnd = 0;
+const FluxTwoByte = 250;
+const FluxOpcode = 255;
+const FluxOpIndex = 1;
+const FluxOpBytes = 4;
 // The firmware resets its command parser when the line is set to this rate, as the gw tools do on opening.
 const ClearCommsBaud = 10000;
 const NormalBaud = 9600;
@@ -141,6 +150,7 @@ export class Greaseweazle {
                 major: firmware[0],
                 minor: firmware[1],
                 isMainFirmware: firmware[2] !== 0,
+                sampleFreq: new DataView(firmware.buffer, firmware.byteOffset).getUint32(4, true),
                 hwModel: firmware[8],
                 hwSubmodel: firmware[9],
             };
@@ -213,7 +223,8 @@ export class Greaseweazle {
         this._wake?.();
     }
 
-    async _readExactly(length, timeoutMs) {
+    /** Waits until `length` bytes have arrived. */
+    async _waitForBytes(length, timeoutMs) {
         const deadline = Date.now() + timeoutMs;
         while (this._receivedBytes < length) {
             if (this._closed) throw new GreaseweazleError("The Greaseweazle went away");
@@ -228,6 +239,10 @@ export class Greaseweazle {
             });
             this._wake = null;
         }
+    }
+
+    async _readExactly(length, timeoutMs) {
+        await this._waitForBytes(length, timeoutMs);
         const out = new Uint8Array(length);
         let filled = 0;
         while (filled < length) {
@@ -423,5 +438,57 @@ export class Greaseweazle {
             indexUs: view.getUint32(4, true),
             elapsedUs: view.getUint32(8, true),
         };
+    }
+
+    /**
+     * How many index pulses the selected drive gives within `ms` milliseconds, stopping at the first: one if its
+     * motor is turning a disc, none if it has no disc or there is no drive. A stock flux read, so any firmware has it.
+     * @param {number} ms
+     * @returns {Promise<number>}
+     */
+    async indexPulses(ms) {
+        const ticks = Math.round((this.firmware.sampleFreq * ms) / 1000);
+        await this._command([Cmd.readFlux, ...[0, 8, 16, 24].map((shift) => (ticks >>> shift) & 0xff), 1, 0]);
+        const pulses = await this._countIndexInFlux(ms + CommandTimeoutMs);
+        try {
+            await this._command([Cmd.getFluxStatus]);
+        } catch (e) {
+            // A read cut short by its deadline before any index is just no disc.
+            if (!(e instanceof GreaseweazleError) || e.ack === null) throw e;
+        }
+        return pulses;
+    }
+
+    /** Reads a flux stream to its end, counting the index opcodes in it. */
+    async _countIndexInFlux(timeoutMs) {
+        let pulses = 0;
+        let skip = 0;
+        let isOpcode = false;
+        for (;;) {
+            await this._waitForBytes(1, timeoutMs);
+            const chunk = this._received.shift();
+            this._receivedBytes -= chunk.length;
+            for (let i = 0; i < chunk.length; ++i) {
+                const byte = chunk[i];
+                if (skip) {
+                    --skip;
+                } else if (isOpcode) {
+                    isOpcode = false;
+                    if (byte === FluxOpIndex) ++pulses;
+                    skip = FluxOpBytes;
+                } else if (byte === FluxEnd) {
+                    const rest = chunk.subarray(i + 1);
+                    if (rest.length) {
+                        this._received.unshift(rest);
+                        this._receivedBytes += rest.length;
+                    }
+                    return pulses;
+                } else if (byte === FluxOpcode) {
+                    isOpcode = true;
+                } else if (byte >= FluxTwoByte) {
+                    skip = 1;
+                }
+            }
+        }
     }
 }

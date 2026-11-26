@@ -52,6 +52,7 @@ export class MediaLoader extends EventTarget {
         this.modals = modals;
         this.resolver = new MediaResolver();
         this.driveSource = null;
+        this.realDiscSource = null;
         this.isSnapshotFile = isSnapshotFile;
         this.loadSnapshot = loadSnapshot;
         this.slots = new MediaSlots({ loader: this, drives, processor, urlState });
@@ -97,6 +98,7 @@ export class MediaLoader extends EventTarget {
     /** Register the fetcher behind an image schema; each source calls this as it is constructed. */
     addSource(schema, fetcher) {
         if (schema === "drive") this.driveSource = fetcher;
+        else if (schema === "greaseweazle") this.realDiscSource = fetcher;
         else this.resolver.addSource(schema, fetcher);
     }
 
@@ -231,10 +233,15 @@ export class MediaLoader extends EventTarget {
         this.modals.hide("econetfs");
     }
 
-    async loadDiscImage(discImage, layout = DiscLayout.auto) {
+    /** @param {number} [driveIndex] the drive the disc goes in, which a real disc has to know */
+    async loadDiscImage(discImage, layout = DiscLayout.auto, driveIndex = 0) {
         if (!discImage) return null;
         const { image } = splitImage(discImage);
         const route = routeOf(discImage);
+        if (route === "greaseweazle") {
+            if (!this.realDiscSource) throw new Error("This page cannot use real discs");
+            return this.realDiscSource(image, driveIndex);
+        }
         if (route === "browser") {
             return localDisc(image, layout, (error) =>
                 toast(

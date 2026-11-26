@@ -19,6 +19,9 @@ const LogicalInfo = [2, 32, 7, 16, 2, 3, 1, 8, 0x00, 0x00, 0x02, 0x00, 0x03, 0, 
 // The protocol 1 block of the older fork 0.2: api_version, a command bitmask, max_sectors, max_size_code, fork.
 const LogicalInfoProtocol1 = [1, 0x0f, 30, 1, 0, 2, 16];
 const FirmwareVersion = { 0: [1, 8], 1: [1, 8], 2: [2, 3] };
+// The wires a unit's select and motor are on, as the firmware drives them.
+const SelectWires = { 1: [14, 12], 2: [10, 12, 14, 6] };
+const MotorWires = { 1: [10, 16], 2: [16, 16, 16, 16] };
 const WriteSectorBytes = 8;
 const WriteResultBytes = 16;
 
@@ -27,6 +30,12 @@ const WriteResultBytes = 16;
  * weak sector, it reads as `status` that many times and then as good.
  * @typedef {{c: number, h: number, r: number, n?: number, data: Uint8Array, status?: number,
  *     badReads?: number, encoding?: "fm"|"mfm"}} FakeSector
+ */
+
+/**
+ * A drive on the cable: the wire that selects it, the wire that turns its motor (null for one that always turns, as a
+ * Gotek does), and whether it has a disc in.
+ * @typedef {{select: number, motor: number|null, disc: boolean}} FakeDrive
  */
 
 /** The sectors of an Acorn DFS disc (FM, 10 per track) holding `image` in SSD or DSD layout. */
@@ -63,13 +72,16 @@ export function adfsSectors(image) {
 
 export class FakeGreaseweazle {
     /**
-     * @param {{protocol?: 0|1|2, noDisc?: boolean, writeProtected?: boolean}} [options] `protocol` is the
-     *     logical-mode protocol the firmware speaks: 0 for stock firmware, 1 for the older fork (which the fake
-     *     reports but does not run)
+     * @param {{protocol?: 0|1|2, noDisc?: boolean, writeProtected?: boolean, wiring?: FakeDrive[]}} [options]
+     *     `protocol` is the logical-mode protocol the firmware speaks: 0 for stock firmware, 1 for the older fork
+     *     (which the fake reports but does not run); `wiring`, the drives on the cable, without which every unit
+     *     has a turning disc
      */
-    constructor({ protocol = 2, noDisc = false, writeProtected = false } = {}) {
+    constructor({ protocol = 2, noDisc = false, writeProtected = false, wiring = null } = {}) {
         this.protocol = protocol;
         this.noDisc = noDisc;
+        this.wiring = wiring;
+        this.bus = null;
         this.writeProtected = writeProtected;
         /** @type {{entry: object, length: number, received: number[]}|null} a Write Track's data, still arriving */
         this._writeBody = null;
@@ -84,15 +96,27 @@ export class FakeGreaseweazle {
         this.silent = false;
         this._unplugged = false;
         this._controller = null;
-        this.readable = new ReadableStream({ start: (controller) => (this._controller = controller) });
+        this._streams();
+    }
+
+    /** A port's streams, new each time it is opened after being closed, as Web Serial's are. */
+    _streams() {
+        this._isOpen = true;
+        this.readable = new ReadableStream({
+            start: (controller) => (this._controller = controller),
+            cancel: () => (this._isOpen = false),
+        });
         this.writable = new WritableStream({ write: (chunk) => this._receive(chunk) });
     }
 
     async open(options) {
         this.opened.push(options.baudRate);
+        if (!this._isOpen) this._streams();
     }
 
-    async close() {}
+    async close() {
+        this._isOpen = false;
+    }
 
     /** The firmware's watchdog going off, as it does when it has been sent nothing for a while. */
     watchdog() {
@@ -108,6 +132,18 @@ export class FakeGreaseweazle {
 
     getInfo() {
         return { usbVendorId: 0x1209, usbProductId: 0x4d69 };
+    }
+
+    /** Whether a disc turns under the selected drive: a motor wire on can select a drive too, as PC drive A's does. */
+    get isTurning() {
+        if (!this.wiring) return !this.noDisc;
+        if (this.unit === null || this.bus === null) return false;
+        const motorsOn = new Set([...this.motors].map((unit) => MotorWires[this.bus][unit]));
+        const selectWire = SelectWires[this.bus][this.unit];
+        return this.wiring.some(
+            ({ select, motor, disc }) =>
+                (select === selectWire || motorsOn.has(select)) && disc && (motor === null || motorsOn.has(motor)),
+        );
     }
 
     /** Puts `sectors` ({cylinder, head, sector}) on the disc in drive `unit`. */
@@ -137,7 +173,7 @@ export class FakeGreaseweazle {
     _reply(bytes) {
         if (this.silent) return;
         setTimeout(() => {
-            if (!this._unplugged) this._controller.enqueue(Uint8Array.from(bytes));
+            if (!this._unplugged && this._isOpen) this._controller.enqueue(Uint8Array.from(bytes));
         }, 0);
     }
 
@@ -149,7 +185,8 @@ export class FakeGreaseweazle {
         switch (cmd) {
             case 0: {
                 if (args[0] === 0) {
-                    const firmware = [...FirmwareVersion[this.protocol], 1, 22, 0, 0, 0, 0, 7, 0];
+                    // is_main_firmware, max_cmd, a 72 MHz sample clock, hw_model 7 (V4).
+                    const firmware = [...FirmwareVersion[this.protocol], 1, 22, 0x00, 0xa2, 0x4a, 0x04, 7, 0];
                     return this._reply([0, Ack.okay, ...firmware, ...new Array(32 - firmware.length).fill(0)]);
                 }
                 const info = [null, LogicalInfoProtocol1, LogicalInfo][this.protocol];
@@ -174,7 +211,19 @@ export class FakeGreaseweazle {
             case 13:
                 this.unit = null;
                 return this._reply([cmd, Ack.okay]);
+            case 7: {
+                const stream = this.isTurning ? [12, 250, 7, 255, 2, 1, 1, 1, 1, 30, 255, 1, 1, 1, 1, 1, 40, 0] : [0];
+                return this._reply([cmd, Ack.okay, ...stream]);
+            }
+            case 9:
+                return this._reply([cmd, Ack.okay]);
             case 14:
+                // A new bus deselects every drive and stops every motor, as the firmware's does.
+                if (args[0] !== this.bus) {
+                    this.bus = args[0];
+                    this.unit = null;
+                    this.motors.clear();
+                }
                 return this._reply([cmd, Ack.okay]);
             case 64: {
                 if (this.protocol !== 2 || args.length !== 10) return this._reply([cmd, Ack.badCommand]);
@@ -255,7 +304,7 @@ export class FakeGreaseweazle {
         const data = [];
         let good = 0;
         for (let i = 0; i < nr; ++i) {
-            const sector = this.noDisc ? undefined : onTrack.find((s) => s.r === first + i);
+            const sector = this.isTurning ? onTrack.find((s) => s.r === first + i) : undefined;
             const status = !sector ? 1 : sector.badReads === 0 ? 0 : (sector.status ?? 0);
             if (sector?.badReads) --sector.badReads;
             if (status === 0 || status === 5) ++good;
@@ -266,12 +315,12 @@ export class FakeGreaseweazle {
         }
         const header = new Uint8Array(20);
         const view = new DataView(header.buffer);
-        header[0] = this.noDisc ? Ack.noIndex : Ack.okay;
+        header[0] = this.isTurning ? Ack.okay : Ack.noIndex;
         header[1] = nr;
         header[2] = good;
-        header[4] = this.noDisc ? 0 : 1;
+        header[4] = this.isTurning ? 1 : 0;
         header[7] = encodingValue;
-        view.setUint32(8, this.noDisc ? 0 : 200000, true);
+        view.setUint32(8, this.isTurning ? 200000 : 0, true);
         view.setUint32(12, 150000, true);
         view.setUint16(16, encoding === "mfm" ? 2000 : 4000, true);
         return [...header, ...entries, ...data];

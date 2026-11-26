@@ -2329,6 +2329,18 @@ div.smoothie-chart-tooltip {
   color: #8a3f00;
 }
 
+.bay-protect {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.bay-protect input {
+  margin: 0;
+}
+
 .bay-notes {
   grid-column: 1 / 5;
   grid-row: 4;

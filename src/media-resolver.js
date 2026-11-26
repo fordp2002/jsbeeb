@@ -25,6 +25,7 @@ export const Schemas = Object.freeze({
     local: { route: "browser", source: "browser" },
     "!": { route: "browser", source: "browser" },
     session: { route: "session", source: "session" },
+    greaseweazle: { route: "greaseweazle", source: "greaseweazle" },
     data: { route: "zipped-inline", phrase: "the URL", personal: true },
     b64data: { route: "inline", phrase: "the URL", personal: true },
     http: { route: "url", phrase: "the web" },

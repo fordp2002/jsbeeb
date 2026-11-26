@@ -58,6 +58,11 @@ export const Sources = Object.freeze({
         title: "Files opened this session; they cannot be named in the URL",
         personal: true,
     },
+    greaseweazle: {
+        name: "Real discs",
+        phrase: "a real disc",
+        title: "The real disc in a drive on a Greaseweazle",
+    },
 });
 
 export const sourceName = (source) => Sources[source]?.name ?? source;
@@ -223,6 +228,17 @@ export const describeDriveFile = (file) => ({
     detail: "",
     source: "gdrive",
     savesChanges: file.capabilities?.canEdit !== false,
+});
+
+/** The real disc in `drive` of a Greaseweazle, one of greaseweazle-disc.js's GreaseweazleDrives, or `auto`. */
+export const describeRealDisc = (drive) => ({
+    ref: `greaseweazle:${drive}`,
+    kind: "disc",
+    title: drive === "auto" ? "Real disc" : `Greaseweazle drive ${drive}`,
+    publisher: "",
+    detail: "",
+    source: "greaseweazle",
+    savesChanges: true,
 });
 
 export const describeBrowserDisc = (name) => ({

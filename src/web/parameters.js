@@ -28,27 +28,11 @@ const KeyLayoutOptions = [
     { value: "gaming", text: "Gaming: handy for games like Zalaga" },
 ];
 const GreaseweazleDriveOptions = [
-    { value: "off", text: "Not mapped: use disc images" },
+    { value: "auto", text: "Auto: the drive with a disc in it" },
     { value: "A", text: "Greaseweazle drive A (PC cable)" },
     { value: "B", text: "Greaseweazle drive B (PC cable)" },
     ...["0", "1", "2", "3"].map((unit) => ({ value: unit, text: `Greaseweazle drive ${unit} (Shugart cable)` })),
 ];
-const greaseweazleDriveParameter = (label, hint) => ({
-    type: ParamTypes.STRING,
-    localToPage: true,
-    stored: true,
-    default: "off",
-    fromUrl: (drive) => (drive.toLowerCase() === "off" ? "off" : drive.toUpperCase()),
-    valid: isOption(GreaseweazleDriveOptions),
-    field: {
-        type: "menu",
-        section: "greaseweazle",
-        label,
-        hint,
-        live: true,
-        options: GreaseweazleDriveOptions,
-    },
-});
 const microphoneChannelText = (channel) => (channel === undefined ? "Disabled" : `Channel ${channel}`);
 
 const AfterglowDefaults = Object.fromEntries(persistenceSettings().map(({ setting, default: ms }) => [setting, ms]));
@@ -255,37 +239,20 @@ export const Parameters = {
             status: "micPermissionStatus",
         },
     },
-    greaseweazleDrive0: greaseweazleDriveParameter(
-        "Drive 0 (:0 and :2)",
-        "(reads the real disc in a drive on a Greaseweazle, which needs Greaseweazle Logical firmware)",
-    ),
-    greaseweazleDrive1: greaseweazleDriveParameter("Drive 1 (:1 and :3)"),
-    greaseweazleReadAhead: {
-        type: ParamTypes.BOOL,
+    greaseweazleDrive: {
+        type: ParamTypes.STRING,
         localToPage: true,
         stored: true,
-        default: false,
+        default: "auto",
+        fromUrl: (drive) => (drive.toLowerCase() === "auto" ? "auto" : drive.toUpperCase()),
+        valid: isOption(GreaseweazleDriveOptions),
         field: {
-            type: "check",
+            type: "menu",
             section: "greaseweazle",
-            heading: "Read ahead",
-            label: "Read the rest of a DFS file ahead",
+            label: "Real discs",
+            hint: "(the Greaseweazle's drive a real disc is read from: Real disc in the media window puts one in)",
             live: true,
-            hint: "Once the DFS starts on a file in the catalogue, reads the rest of its tracks while it works",
-        },
-    },
-    greaseweazleReadOnly: {
-        type: ParamTypes.BOOL,
-        localToPage: true,
-        stored: true,
-        default: true,
-        field: {
-            type: "check",
-            section: "greaseweazle",
-            heading: "Writing",
-            label: "Read only",
-            live: true,
-            hint: "Untick to write back to the real discs what the emulated machine saves on them",
+            options: GreaseweazleDriveOptions,
         },
     },
     greaseweazleTracks: {
@@ -304,6 +271,20 @@ export const Parameters = {
                 { value: "40", text: "40 track drives" },
             ],
             status: "greaseweazleStatus",
+        },
+    },
+    greaseweazleReadAhead: {
+        type: ParamTypes.BOOL,
+        localToPage: true,
+        stored: true,
+        default: false,
+        field: {
+            type: "check",
+            section: "greaseweazle",
+            heading: "Read ahead",
+            label: "Read the rest of a DFS file ahead",
+            live: true,
+            hint: "Once the DFS starts on a real disc's file in the catalogue, reads the rest of its tracks while it works",
         },
     },
     mouseJoystickEnabled: {

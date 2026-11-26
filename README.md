@@ -190,9 +190,10 @@ same for that row.
 [docs/media-sources.md](docs/media-sources.md) says how the sources fit together and what adding one takes.
 
 **Real discs:** with a [Greaseweazle](https://github.com/keirf/greaseweazle) running Greaseweazle Logical firmware, either
-or both drives can read the real disc in a floppy drive instead of an image. Map them in **Settings**; DFS reads the
-disc as FM and ADFS as MFM, as a real machine would. It needs Web Serial (Chrome, Edge or the desktop app). See
-[docs/greaseweazle.md](docs/greaseweazle.md).
+or both drives can hold the real disc in a floppy drive instead of an image: **Real disc** in the media window, or
+**File > Real Disc in Drive 0** in the desktop app, finds the drive with a disc in it. DFS reads the disc as FM and
+ADFS as MFM, as a real machine would, and with its write-protect tab off what the machine saves is written back. It
+needs Web Serial (Chrome, Edge or the desktop app). See [docs/greaseweazle.md](docs/greaseweazle.md).
 
 ### Emulator Shortcuts
 
@@ -435,10 +436,11 @@ sudo rpm -i out/dist/jsbeeb-<version>.x86_64.rpm
   double steps to read it. `40` reads an 80 track disc through a double stepping head, which is as much of a mess as it
   was in 1985. `80` turns all of this off for that drive, loading every image the way jsbeeb did before it could tell
   them apart. [docs/disc-track-layouts.md](docs/disc-track-layouts.md) explains how an image's layout is worked out.
-- `greaseweazleDrive0=A` - reads drive 0's discs from drive `A` on a Greaseweazle: `A` or `B` on a PC cable, `0` to
-  `3` on a Shugart cable, or `off`. `greaseweazleDrive1` does the same for drive 1, `greaseweazleReadAhead=true` reads
-  the rest of a DFS file ahead once it is being read, and `greaseweazleTracks=40` says the Greaseweazle's drives are
-  40 track. See [docs/greaseweazle.md](docs/greaseweazle.md)
+- `disc1=greaseweazle:auto` - puts the real disc in a drive on a Greaseweazle into drive 0, from whichever of its
+  drives has a disc in it; `greaseweazle:1` names the drive (`A` or `B` on a PC cable, `0` to `3` on a Shugart
+  cable). `greaseweazleDrive=1` makes `auto` read that drive without looking, `greaseweazleReadAhead=true` reads the
+  rest of a DFS file ahead once it is being read, and `greaseweazleTracks=40` says the Greaseweazle's drives are 40
+  track. See [docs/greaseweazle.md](docs/greaseweazle.md)
 - `tape=XXX` - loads tape XXX (from the `tapes/` directory)
 - `tape=sth:ZZZ` - loads tape ZZZ from the Stairway to Hell archive
 - `tape=github:OWNER/REPO/PATH` - loads a tape from a public GitHub repo, as `disc1=github:` does a disc

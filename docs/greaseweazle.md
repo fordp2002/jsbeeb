@@ -16,31 +16,53 @@ saved to and swapped like a real one.
   0.x fork speaks protocol 1, which jsbeeb no longer speaks. jsbeeb says so when it finds either. 2.03 or later is
   best: earlier firmware can hang if the disc is taken out part-way through a read.
 - A browser with Web Serial: Chrome, Edge or another Chromium browser, or the jsbeeb desktop app. Firefox and Safari
-  do not have it.
+  do not have it. On Linux a Flatpak or Snap browser is kept away from serial devices, so its port chooser says "No
+  compatible devices found"; for Flatpak Chrome,
+  `flatpak override --user --device=all --filesystem=/run/udev:ro com.google.Chrome`, then restart Chrome.
 - A 5.25" or 3.5" drive on the Greaseweazle, on a PC cable (drives A and B) or a Shugart cable (drives 0 to 3).
 
-## Setting it up
+## Putting a real disc in a drive
 
-Open **Settings** and find the Greaseweazle section:
+A real disc goes into a drive the way an image does:
 
-- **Drive 0 (:0 and :2)** and **Drive 1 (:1 and :3)** map jsbeeb's drives to drives on the Greaseweazle. Either or
-  both can be mapped, to different drives on the same Greaseweazle. **Not mapped** uses disc images as usual.
+- In the page, open **Media**, aim the list at a drive with **Into: Drive 0** or **Drive 1**, and press **Real disc**.
+- In the desktop app, **File > Real Disc in Drive 0** or **Real Disc in Drive 1**.
+
+jsbeeb finds the drive on the Greaseweazle with a disc in it by itself. It selects each Shugart drive in turn (0 to
+3), with the Shugart motor wire on, and watches for an index pulse for 0.3 seconds: a disc turning gives one every
+revolution. If none turns, it tries PC drive A, whose select wire is Shugart drive 2's but whose motor is on another
+wire. The two cables share wires, so one drive answers to two names: PC drive B is Shugart drive 1, and PC drive A
+is selected by Shugart drive 2's wire. When the other jsbeeb drive already holds a real disc, its drive is passed
+over, so two discs in two drives fill jsbeeb's two drives. Finding the drive takes about a second.
+
+The drive's bay then shows the real disc. **Eject** takes it out, and loading an image puts that in instead. The URL
+names it as it names an image, `disc1=greaseweazle:auto`, and so does the recent list, so a reload or a link looks
+for a disc again and puts it back; the desktop app does the same when it next starts. A URL can also name a drive,
+`disc1=greaseweazle:1`.
+
+The first time, the browser has to be shown which serial port is the Greaseweazle, and remembers the choice for later
+visits; the desktop app picks the Greaseweazle by itself. A reload or a link that names a real disc before the
+browser has been shown the port cannot ask for it, since choosing a port needs a click: the bay says so, and its
+**Retry** asks.
+
+A real disc starts **write protected**: the bay has a write-protect tab, and the emulated machine sees the disc as
+write protected while it is ticked. Untick it to have what the machine saves written to the real disc. A disc with
+its own write-protect tab on still refuses, and from then on the bay is ticked again. The bay has no **Save**: a
+real disc is its own copy.
+
+**Settings** has a Greaseweazle section for what is about the Greaseweazle rather than the disc:
+
+- **Real discs**: **Auto** finds the drive with a disc in it; a drive named here (A or B on a PC cable, 0 to 3 on a
+  Shugart cable) is read without looking.
+- **Greaseweazle drives** says whether its drives are 80 or 40 track. A 40 track drive's tracks are as far apart as
+  two of an 80 track one's, so jsbeeb's drive is set to double step for it. The line under it says what is connected.
 - **Read ahead**: once the DFS reads a sector of a file in the disc's catalogue, the rest of the file's tracks are read
   ahead, one at a time, so a file spread over several tracks loads with less waiting. Nothing else is read ahead: not
   a catalogue, not tracks no catalogued file holds (a copy-protected loader's, say), and nothing on an ADFS disc. It is
   off by default.
-- **Read only** is ticked by default, so the real disc looks write protected to the emulated machine. Untick it to
-  have what the machine saves written to the real disc. The line under the section says "reads and writes" for a
-  writeable drive. A disc with its write-protect tab on still refuses, and from then on looks write protected.
-- **Greaseweazle drives** says whether those drives are 80 or 40 track. A 40 track drive's tracks are as far apart as
-  two of an 80 track one's, so jsbeeb's drive is set to double step for it.
 
-The first time a drive is mapped, the browser has to be shown which serial port is the Greaseweazle: a notice offers
-**Choose Greaseweazle...**, and the browser remembers the choice for later visits. The desktop app picks the
-Greaseweazle by itself. The line under the section says what is connected and which drive reads which.
-
-The settings are kept in the browser and can be given in the URL: `greaseweazleDrive0=A`, `greaseweazleDrive1=1`,
-`greaseweazleReadAhead=true`, `greaseweazleReadOnly=false`, `greaseweazleTracks=40`.
+All three are kept in the browser and can be given in the URL: `greaseweazleDrive=1`, `greaseweazleTracks=40`,
+`greaseweazleReadAhead=true`.
 
 ## How it works
 
@@ -83,7 +105,8 @@ FM and MFM.
 
 `src/greaseweazle.js` speaks the Greaseweazle's USB protocol over a Web Serial port: the stock commands to select a
 drive, start its motor and seek, and logical mode's Read Track and Write Track, with FM or MFM as the encoding, and `src/web/greaseweazle-drives.js`
-connects the settings, the port and the drives.
+turns a `greaseweazle:` reference into a `GreaseweazleDisc` for the drive it is loaded into, connecting to the port
+when the first one goes in and letting it go when the last comes out.
 
 ## Limits
 
@@ -91,9 +114,12 @@ connects the settings, the port and the drives.
   a size its data does not have) is rewritten in the standard layout, or not written at all if it has a CRC error.
   Nothing is read back to check a write.
 - Acorn formats only: 10 sectors of 256 bytes per FM track (DFS) and 16 per MFM track (ADFS L, M and S).
-- Loading an image into a mapped drive replaces the real disc until the mapping is changed or the page reloads.
-- A saved state does not carry a real disc: there is no image to put in it. In a shared session each page keeps its
-  own mapping, so only the page with the Greaseweazle reads from it.
+- FlashFloppy's Direct Access, which Gotek image selectors (Richard Broadhurst's, for one) use to change the Gotek's
+  image from the BBC, does not work; [greaseweazle-direct-access.md](greaseweazle-direct-access.md) says what it would
+  take.
+- A saved state does not carry a real disc, which has no image to put in it: it names it, as the URL does, and
+  restoring the state puts the same real disc back. A guest in a shared session is sent the name too, and without a
+  Greaseweazle of its own is told it cannot load it.
 
 ## Tests
 

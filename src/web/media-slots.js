@@ -101,7 +101,7 @@ export class MediaSlots extends EventTarget {
      * @param {Function} [options.fetch] async, returning `{ media, ref }`; a failure of it is not kept for a retry
      * @param {boolean} [options.inUrl] whether the URL names what was loaded; a file opened this session never is
      * @param {boolean} [options.recent] whether it counts as loaded recently; what a page starts with does not
-     * @param {string} [options.entry] how the load was asked for: `list`, `recent`, `retry`, `create`, `url`,
+     * @param {string} [options.entry] how the load was asked for: `list`, `recent`, `retry`, `create`, `real`, `url`,
      *   `default` or `menu`
      * @returns {Promise<"loaded"|"overtaken"|"failed"|"nothing">}
      */
@@ -142,7 +142,7 @@ export class MediaSlots extends EventTarget {
     async fetchDefault(slot, descriptor) {
         const media = slot.isDeck
             ? await this.loader.loadTapeImage(descriptor.ref)
-            : await this.loader.loadDiscImage(descriptor.ref, this.drives.layoutForDrive(slot.index));
+            : await this.loader.loadDiscImage(descriptor.ref, this.drives.layoutForDrive(slot.index), slot.index);
         return { media };
     }
 

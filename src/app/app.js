@@ -135,6 +135,10 @@ const loadDisc = (drive) =>
         setting: `settings.disc${drive + 1}`,
     });
 
+/** A menu click putting the real disc in the Greaseweazle's drive into `drive`; the page remembers it as it does a file. */
+const loadRealDisc = (drive) => (_, browserWindow) =>
+    browserWindow.webContents.send("load", { drive, path: "greaseweazle:auto" });
+
 function showModal(modalId) {
     return (_, browserWindow) => {
         browserWindow.webContents.send("show-modal", { modalId });
@@ -210,6 +214,14 @@ const template = (panels) => [
             {
                 label: "Load disc 1...",
                 click: loadDisc(1),
+            },
+            {
+                label: "Real Disc in Drive 0",
+                click: loadRealDisc(0),
+            },
+            {
+                label: "Real Disc in Drive 1",
+                click: loadRealDisc(1),
             },
             { type: "separator" },
             {

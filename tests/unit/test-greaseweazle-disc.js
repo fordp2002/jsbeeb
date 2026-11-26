@@ -184,6 +184,48 @@ describe("driveSelection", () => {
     });
 });
 
+describe("GreaseweazleUnit.findDisc", () => {
+    // A Gotek turns its disc whatever the motor wire says; a real drive turns only with its own motor wire on.
+    const gotek = (select) => ({ select, motor: null, disc: true });
+    const shugartDrive = (select, disc = true) => ({ select, motor: 16, disc });
+    const pcDriveA = { select: 14, motor: 10, disc: true };
+
+    it.each([
+        { cable: "a Gotek on Shugart drive 1", wiring: [gotek(12)], inUse: [], found: "1" },
+        { cable: "a Shugart drive 0", wiring: [shugartDrive(10)], inUse: [], found: "0" },
+        { cable: "a PC drive A, which turns only with its own motor wire", wiring: [pcDriveA], inUse: [], found: "A" },
+        { cable: "a Gotek on Shugart drive 2, which is not PC drive A", wiring: [gotek(14)], inUse: [], found: "2" },
+        { cable: "discs in drives 0 and 1", wiring: [shugartDrive(10), shugartDrive(12)], inUse: [], found: "0" },
+        {
+            cable: "discs in drives 0 and 1, drive 0's in use",
+            wiring: [shugartDrive(10), shugartDrive(12)],
+            inUse: ["0"],
+            found: "1",
+        },
+        { cable: "one disc, in use as PC drive B", wiring: [gotek(12)], inUse: ["B"], found: null },
+        { cable: "an empty drive", wiring: [shugartDrive(10, false)], inUse: [], found: null },
+        { cable: "no drives", wiring: [], inUse: [], found: null },
+    ])("finds $found with $cable, and leaves the motors off", async ({ wiring, inUse, found }) => {
+        const fake = new FakeGreaseweazle({ wiring });
+        const greaseweazle = new Greaseweazle(fake);
+        await greaseweazle.open();
+        const unit = new GreaseweazleUnit(greaseweazle);
+        units.push(unit);
+        expect(await unit.findDisc(inUse)).toBe(found);
+        expect(fake.motors).toEqual(new Set());
+    });
+
+    it("does not try PC drive A, whose motor wire selects Shugart drive 0, when drive 0 has a disc", async () => {
+        const fake = new FakeGreaseweazle({ wiring: [shugartDrive(10), pcDriveA] });
+        const greaseweazle = new Greaseweazle(fake);
+        await greaseweazle.open();
+        const unit = new GreaseweazleUnit(greaseweazle);
+        units.push(unit);
+        expect(await unit.findDisc(["0"])).toBe(null);
+        expect(fake.commands.filter((c) => c.cmd === 14).map((c) => c.args[0])).toEqual([2]);
+    });
+});
+
 describe("sectorsFromTrackResult", () => {
     it("keeps the damage the read found and leaves out sectors never found", () => {
         const data = new Uint8Array(SectorBytes);

@@ -9,7 +9,7 @@ import { MediaSlots } from "../../src/web/media-slots.js";
 import { Drives } from "../../src/web/drives.js";
 import { DriveTracks } from "../../src/url-params.js";
 import { discFor } from "../../src/fdc.js";
-import { DiscLayout } from "../../src/disc.js";
+import { Disc, DiscConfig, DiscLayout } from "../../src/disc.js";
 import { toHfe } from "../../src/disc-hfe.js";
 import {
     domFromIndexHtml,
@@ -664,7 +664,7 @@ describe("MediaWindow", () => {
             expect(document.activeElement).toBe(box);
             pressEnter();
             await vi.waitFor(() => expect(fdc.drives[0].disc).toBeTruthy());
-            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("hfe:A.hfe", "auto");
+            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("hfe:A.hfe", "auto", 0);
         });
 
         it("puts what was loaded most recently first, under a heading, until something is typed", async () => {
@@ -697,7 +697,7 @@ describe("MediaWindow", () => {
             expect(headings()).toEqual([]);
             search("");
             pressEnter();
-            await vi.waitFor(() => expect(deps.media.loadDiscImage).toHaveBeenCalledWith("local:saves.ssd", "auto"));
+            await vi.waitFor(() => expect(deps.media.loadDiscImage).toHaveBeenCalledWith("local:saves.ssd", "auto", 0));
         });
 
         it("has no heading when nothing shown was loaded recently", async () => {
@@ -764,7 +764,7 @@ describe("MediaWindow", () => {
             otherButton().click();
             expect(bay(1).classList.contains("folded")).toBe(false);
             await vi.waitFor(() => expect(fdc.drives[1].disc === loaded).toBe(true));
-            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("hfe:A.hfe", "auto");
+            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("hfe:A.hfe", "auto", 1);
             expect(urlState.params.disc2).toBe("hfe:A.hfe");
             expect(deps.processor.reset).not.toHaveBeenCalled();
             expect(panel().hidden).toBe(true);
@@ -957,7 +957,7 @@ describe("MediaWindow", () => {
                     byId("media-connect-drive").click();
                     await vi.waitFor(() => expect(bay(0).dataset.state).toBe("loaded"));
                     expect(fdc.drives[0].disc === loaded).toBe(true);
-                    expect(deps.media.loadDiscImage).toHaveBeenCalledWith(driveMine.ref, "auto");
+                    expect(deps.media.loadDiscImage).toHaveBeenCalledWith(driveMine.ref, "auto", 0);
                     expect(deps.autoboot).toHaveBeenCalledTimes(boots ? 1 : 0);
                     expect(panel().hidden).toBe(false);
                     expect(rowTitles()[0]).toBe("mine.ssd");
@@ -1264,7 +1264,7 @@ describe("MediaWindow", () => {
             expect(deps.media.loadDiscImage).not.toHaveBeenCalled();
             expect(slots().recent.rank(paradroid)).toBe(0);
             shiftClick(rowMain());
-            await vi.waitFor(() => expect(deps.media.loadDiscImage).toHaveBeenCalledWith(paradroid.ref, "auto"));
+            await vi.waitFor(() => expect(deps.media.loadDiscImage).toHaveBeenCalledWith(paradroid.ref, "auto", 0));
             await vi.waitFor(() => expect(window.isOpen).toBe(false));
             expect(deps.processor.reset).not.toHaveBeenCalled();
         });
@@ -1408,7 +1408,7 @@ describe("MediaWindow", () => {
                 submitDiscForm(typed, where);
                 await vi.waitFor(() => expect(fdc.drives[aimed].disc === blank).toBe(true));
                 expect([...deps.media.loadDiscImage.mock.calls, ...deps.driveSource.createBlank.mock.calls]).toEqual([
-                    [asked, "auto"],
+                    onDrive ? [asked, "auto"] : [asked, "auto", Number(aimed)],
                 ]);
                 expect(urlState.params[param]).toBe(onDrive ? "gd:xyz/fresh.ssd" : asked);
                 expect(discForm().hidden).toBe(true);
@@ -1495,6 +1495,61 @@ describe("MediaWindow", () => {
         expect(byId("deck-window").classList.contains("target")).toBe(true);
         expect(byId("media-search").placeholder).toBe("Search for a tape for the deck");
         expect(byId("media-open-label").title).toBe("Open a tape image from this computer");
+    });
+
+    describe("a real disc", () => {
+        const realDisc = () => {
+            const disc = new Disc(false, new DiscConfig(), "Greaseweazle drive 1");
+            deps.realDiscs = {
+                isAvailable: true,
+                canWrite: true,
+                holdsRealDisc: (driveIndex) => fdc.drives[driveIndex].disc === disc,
+                setWriteProtected: vi.fn((driveIndex, isProtected) => (disc.isWriteable = !isProtected)),
+            };
+            deps.media.loadDiscImage.mockResolvedValue(disc);
+            return disc;
+        };
+        const protect = (driveIndex) => bay(driveIndex).querySelector(".bay-protect");
+
+        it("is offered only where real discs can be had", async () => {
+            await openWith();
+            expect(byId("media-real-disc").hidden).toBe(true);
+        });
+
+        it("cannot be put in where the browser has no Web Serial, and says why", async () => {
+            realDisc();
+            deps.realDiscs.isAvailable = false;
+            await openWith();
+            expect(byId("media-real-disc").hidden).toBe(false);
+            expect(byId("media-real-disc").disabled).toBe(true);
+            expect(byId("media-real-disc").title).toMatch("need Web Serial");
+        });
+
+        it("goes into the aimed drive at a click, from whichever Greaseweazle drive has a disc", async () => {
+            const disc = realDisc();
+            await openWith();
+            aim(1);
+            byId("media-real-disc").click();
+            await vi.waitFor(() => expect(fdc.drives[1].disc === disc).toBe(true));
+            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("greaseweazle:auto", "auto", 1);
+            expect(urlState.params.disc2).toBe("greaseweazle:auto");
+        });
+
+        it("has a write-protect tab in its bay, on to start with, in place of Save", async () => {
+            const disc = realDisc();
+            await openWith();
+            slots().put(slots().drive(0), disc, "greaseweazle:1");
+            expect(protect(0).hidden).toBe(false);
+            expect(bay(0).querySelector(".bay-save").closest(".dropdown").hidden).toBe(true);
+            expect(protect(0).querySelector("input").checked).toBe(true);
+            expect(text(bay(0).querySelector(".bay-kept"))).toBe("· write protected");
+            protect(0).querySelector("input").click();
+            expect(deps.realDiscs.setWriteProtected).toHaveBeenCalledWith(0, false);
+            expect(disc.writeProtected).toBe(false);
+            expect(text(bay(0).querySelector(".bay-kept"))).toBe("· writes go to the real disc");
+            slots().put(slots().drive(0), ssd(), "elite.ssd");
+            expect(protect(0).hidden).toBe(true);
+        });
     });
 
     describe("what a slot is called", () => {

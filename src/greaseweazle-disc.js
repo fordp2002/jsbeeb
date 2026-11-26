@@ -35,6 +35,15 @@ const LoadedMfm = 2;
 /** The drive letters and numbers a Greaseweazle knows: A and B on a PC cable, 0 to 3 on a Shugart one. */
 export const GreaseweazleDrives = Object.freeze(["A", "B", "0", "1", "2", "3"]);
 
+// Long enough for an index pulse from a disc turning at 300 rpm, wherever in its revolution it is.
+const ProbeMs = 300;
+// The drives on the same select wire: PC drive B is Shugart drive 1, and PC drive A is selected by Shugart drive 2's
+// wire, with its motor on Shugart drive 0's.
+const SameWire = Object.freeze({ A: "2", B: "1", 1: "B", 2: "A" });
+
+/** Whether `a` and `b` name drives on the same select wire, so the same drive. */
+export const isSameDrive = (a, b) => a === b || SameWire[a] === b;
+
 /** @returns {{busType: number, unit: number}} how to select `drive`, one of GreaseweazleDrives */
 export function driveSelection(drive) {
     if (drive === "A" || drive === "B") return { busType: BusType.ibmPc, unit: drive === "A" ? 0 : 1 };
@@ -177,6 +186,54 @@ export class GreaseweazleUnit {
     }
 
     /**
+     * The first drive with a disc turning in it, as Auto finds it, or null: Shugart drives 0 to 3, each selected on
+     * its own, then PC drive A. A drive that answers on Shugart drive 2's wire but does not turn is tried as PC drive A,
+     * whose motor is on another wire, unless something answered on that wire, which selects Shugart drive 0.
+     * @param {string[]} [inUse] drives whose discs are already in use, which are not looked at
+     * @returns {Promise<string|null>}
+     */
+    findDisc(inUse = []) {
+        const gw = this.greaseweazle;
+        const skip = (drive) => inUse.some((used) => isSameDrive(used, drive));
+        return gw.run(async () => {
+            await this._useBus(BusType.shugart);
+            // The Shugart drives share one motor wire, so one start turns every one.
+            await gw.select(0);
+            await gw.motor(0, true);
+            let isWire0Busy = skip("0");
+            for (const unit of [0, 1, 2, 3]) {
+                const drive = String(unit);
+                if (skip(drive)) continue;
+                await gw.select(unit);
+                const turning = (await gw.indexPulses(ProbeMs)) > 0;
+                if (unit === 0) isWire0Busy = turning;
+                if (turning) return this._found(drive);
+            }
+            if (isWire0Busy || skip("A")) return this._found(null);
+            await this._useBus(BusType.ibmPc);
+            await gw.select(0);
+            await gw.motor(0, true);
+            return this._found((await gw.indexPulses(ProbeMs)) > 0 ? "A" : null);
+        });
+    }
+
+    async _useBus(busType) {
+        if (this._busType === busType) return;
+        await this.greaseweazle.setBusType(busType);
+        this._busType = busType;
+    }
+
+    /** Leaves the motors as the scan found them: off, unless a disc is about to be read. */
+    async _found(drive) {
+        const gw = this.greaseweazle;
+        if (this._motorsOn.size === 0) {
+            await gw.motor(0, false);
+            await gw.deselect();
+        }
+        return drive;
+    }
+
+    /**
      * @template T
      * @param {function(): Promise<T>} job run with the head on `cylinder` and `head` of `drive`
      * @returns {Promise<T>}
@@ -185,10 +242,7 @@ export class GreaseweazleUnit {
         const { busType, unit } = driveSelection(drive);
         const gw = this.greaseweazle;
         return gw.run(async () => {
-            if (this._busType !== busType) {
-                await gw.setBusType(busType);
-                this._busType = busType;
-            }
+            await this._useBus(busType);
             // The firmware's watchdog deselects and stops the motors once it has been sent nothing for a while,
             // so neither is assumed to still be as it was left; a motor already on is not waited for again.
             await gw.select(unit);

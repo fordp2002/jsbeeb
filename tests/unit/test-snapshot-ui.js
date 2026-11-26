@@ -277,7 +277,7 @@ describe("SnapshotUI", () => {
             const loaded = ssd("ELITE.ssd");
             deps.media.loadDiscImage.mockResolvedValue(loaded);
             await reload({ disc1: "sth:ELITE.zip", disc1Crc32: crc });
-            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("sth:ELITE.zip", DiscLayout.contiguous);
+            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("sth:ELITE.zip", DiscLayout.contiguous, 0);
             expect(fdc.drives[0].disc).toBe(loaded);
             expect(deps.urlState.params).toEqual({ disc1: "sth:ELITE.zip" });
             expect(slots.recent.entries).toEqual([]);
@@ -340,7 +340,7 @@ describe("SnapshotUI", () => {
             slots.eject(slots.drive(0));
             deps.media.loadDiscImage.mockResolvedValue(bootDisc);
             await reload(manifest);
-            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("elite.ssd", DiscLayout.contiguous);
+            expect(deps.media.loadDiscImage).toHaveBeenCalledWith("elite.ssd", DiscLayout.contiguous, 0);
             expect(fdc.drives[0].disc).toBe(bootDisc);
             expect(slots.drive(0).ref).toBe("elite.ssd");
         });

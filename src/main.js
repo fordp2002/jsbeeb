@@ -299,9 +299,10 @@ const media = new MediaLoader({
     isSnapshotFile,
     loadSnapshot: (file, buffer) => snapshots.loadStateFromFile(file, buffer),
 });
-const greaseweazleDrives = new GreaseweazleDrives({
+const realDiscs = new GreaseweazleDrives({
     settings,
-    slots: media.slots,
+    media,
+    drives,
     hold: (reason) => loop.hold(reason),
 });
 const autoBoot = new Autoboot({
@@ -361,6 +362,7 @@ const mediaWindow = new MediaWindow({
     visualiser: discVisualiser,
     autoboot: () => autoBoot.boot(),
     driveSource: googleDriveSource,
+    realDiscs,
     machineSwitch,
     arrangement: panelArrangement,
 });
@@ -458,8 +460,6 @@ const startPromise = machine.start({ media, autoBoot, ...plan.media });
     try {
         machineSwitch.announce();
         await startPromise;
-        // After the media the URL asks for, so that a mapped drive's real disc replaces any image put in it.
-        greaseweazleDrives.apply();
         if (benchmarkPage) {
             const commit = import.meta.env.JSBEEB_COMMIT;
             await benchmarkPage.run({

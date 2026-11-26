@@ -168,7 +168,7 @@ export class SnapshotUI {
             let loadedDisc = null;
             if (savedMedia[discKey]) {
                 // URL-based disc — reload from source
-                loadedDisc = await this.media.loadDiscImage(savedMedia[discKey], layout);
+                loadedDisc = await this.media.loadDiscImage(savedMedia[discKey], layout, driveIndex);
             } else if (savedMedia[imageDataKey]) {
                 // Locally-loaded disc — reconstruct from embedded image data
                 const imageData =
