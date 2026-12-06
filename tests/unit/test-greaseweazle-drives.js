@@ -118,7 +118,7 @@ describe("GreaseweazleDrives", () => {
         // Named in the URL and among the recent media, as an image would be, so a reload puts it back.
         expect(urlState.params.disc1).toBe("greaseweazle:1");
         expect(slots.recent.read().map(({ ref }) => ref)).toContain("greaseweazle:1");
-        expect(realDiscs.status).toBe("Greaseweazle Logical 2.03 connected");
+        expect(realDiscs.status).toBe("Greaseweazle Logical 2.05 (logical mode, presets) connected");
     });
 
     it("puts real discs in both drives through one Greaseweazle, and lets it go once neither holds one", async () => {

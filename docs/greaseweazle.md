@@ -55,7 +55,8 @@ real disc is its own copy.
 - **Real discs**: **Auto** finds the drive with a disc in it; a drive named here (A or B on a PC cable, 0 to 3 on a
   Shugart cable) is read without looking.
 - **Greaseweazle drives** says whether its drives are 80 or 40 track. A 40 track drive's tracks are as far apart as
-  two of an 80 track one's, so jsbeeb's drive is set to double step for it. The line under it says what is connected.
+  two of an 80 track one's, so jsbeeb's drive is set to double step for it. The line under it says what is connected:
+  the firmware and, from 2.05, the features it has.
 - **Read ahead**: once the DFS reads a sector of a file in the disc's catalogue, the rest of the file's tracks are read
   ahead, one at a time, so a file spread over several tracks loads with less waiting. Nothing else is read ahead: not
   a catalogue, not tracks no catalogued file holds (a copy-protected loader's, say), and nothing on an ADFS disc. It is
@@ -103,6 +104,13 @@ lay down is left as it is on the real disc, and jsbeeb says why: a sector with a
 good CRCs, so writing one would mend damage that was read on purpose), a header with no data, mixed sizes or mixed
 FM and MFM.
 
+On connecting, jsbeeb asks the firmware what it is with the start-up query the `gw` tools use (`CMD_GET_INFO` index 0).
+Greaseweazle Logical 2.05 and later puts a `GL` tag there, with its version and the features it has: logical mode,
+the preset commands, the FDC engine and Probe Drive. Firmware with no tag is stock or older than 2.05, so jsbeeb asks
+for the logical mode block (index 64) to find out which; with a tag it asks only if logical mode is among the
+features. That block says which encodings can be read and written. jsbeeb uses only logical mode so far; the other
+features are shown but not used.
+
 `src/greaseweazle.js` speaks the Greaseweazle's USB protocol over a Web Serial port: the stock commands to select a
 drive, start its motor and seek, and logical mode's Read Track and Write Track, with FM or MFM as the encoding, and `src/web/greaseweazle-drives.js`
 turns a `greaseweazle:` reference into a `GreaseweazleDisc` for the drive it is loaded into, connecting to the port
@@ -123,7 +131,7 @@ when the first one goes in and letting it go when the last comes out.
 
 ## Tests
 
-`tests/helpers/fake-greaseweazle.js` is a Greaseweazle running Greaseweazle Logical 2.03 behind a pair of Web Streams,
+`tests/helpers/fake-greaseweazle.js` is a Greaseweazle running Greaseweazle Logical 2.05 (or an older one) behind a pair of Web Streams,
 with discs described sector by sector. `tests/unit/test-greaseweazle.js`, `test-greaseweazle-disc.js` and
 `test-greaseweazle-drives.js` cover the protocol, the disc against the 1770 and the page glue, and
 `tests/integration/greaseweazle.js` boots DFS 1.2 on the 8271 and ADFS on the 1770 and has each catalogue, load and

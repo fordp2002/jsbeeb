@@ -21,6 +21,16 @@ const Cmd = Object.freeze({
 
 const GetInfo = Object.freeze({ firmware: 0, logical: 64 });
 
+// Where Greaseweazle Logical 2.05 and later name themselves in the firmware block, in bytes others send as zeros.
+const ForkInfo = Object.freeze({ tag: 20, major: 22, minor: 23, features: 24 });
+const ForkTag = "GL";
+const ForkFeatures = Object.freeze({
+    "logical mode": 1 << 0,
+    presets: 1 << 1,
+    FDC: 1 << 2,
+    "Probe Drive": 1 << 3,
+});
+
 export const Ack = Object.freeze({
     okay: 0,
     badCommand: 1,
@@ -93,6 +103,18 @@ const NoIndexTimeoutMs = 2000;
 const RevolutionMs = 200;
 const DefaultRevolutions = 3;
 
+const forkVersion = (major, minor) => `${major}.${String(minor).padStart(2, "0")}`;
+
+/** What Greaseweazle Logical 2.05 or later says of itself in the firmware block, or null for any other firmware. */
+function parseFork(info) {
+    if (String.fromCharCode(info[ForkInfo.tag], info[ForkInfo.tag + 1]) !== ForkTag) return null;
+    const bits = new DataView(info.buffer, info.byteOffset).getUint32(ForkInfo.features, true);
+    return {
+        version: forkVersion(info[ForkInfo.major], info[ForkInfo.minor]),
+        features: Object.keys(ForkFeatures).filter((name) => bits & ForkFeatures[name]),
+    };
+}
+
 export class GreaseweazleError extends Error {
     /**
      * @param {string} message
@@ -153,10 +175,13 @@ export class Greaseweazle {
                 sampleFreq: new DataView(firmware.buffer, firmware.byteOffset).getUint32(4, true),
                 hwModel: firmware[8],
                 hwSubmodel: firmware[9],
+                fork: parseFork(firmware),
             };
             if (!this.firmware.isMainFirmware)
                 throw new GreaseweazleError("The Greaseweazle is in firmware update mode");
-            this.logical = await this._getLogicalInfo();
+            const { fork } = this.firmware;
+            // Firmware before 2.05 has no tag, so only asking tells it from stock.
+            if (!fork || fork.features.includes("logical mode")) this.logical = await this._getLogicalInfo();
         });
     }
 
@@ -174,6 +199,10 @@ export class Greaseweazle {
 
     get description() {
         if (!this.firmware) return "Greaseweazle";
+        if (this.firmware.fork) {
+            const { version, features } = this.firmware.fork;
+            return `Greaseweazle Logical ${version} (${features.join(", ") || "no features"})`;
+        }
         const { apiVersion, fork } = this.logical ?? {};
         if (apiVersion === LogicalApiVersion) return `Greaseweazle Logical ${fork}`;
         const old = apiVersion ? ` + logical ${fork} (protocol ${apiVersion})` : "";
@@ -290,7 +319,7 @@ export class Greaseweazle {
             maxSectors,
             maxSizeCode,
             cacheSectors,
-            fork: `${forkMajor}.${String(forkMinor).padStart(2, "0")}`,
+            fork: forkVersion(forkMajor, forkMinor),
             upstream: `${upstreamMajor}.${upstreamMinor}`,
             bufBytes: view.getUint32(8, true),
             readEncodings: view.getUint32(12, true),

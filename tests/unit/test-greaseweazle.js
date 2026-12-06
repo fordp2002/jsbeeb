@@ -16,13 +16,13 @@ describe("Greaseweazle", () => {
         const { fake, gw } = await opened();
         expect(fake.opened).toEqual([10000, 9600]);
         expect(gw.firmware.major).toBe(2);
-        expect(gw.firmware.minor).toBe(3);
+        expect(gw.firmware.minor).toBe(5);
         expect(gw.logical).toEqual({
             apiVersion: 2,
             maxSectors: 32,
             maxSizeCode: 7,
             cacheSectors: 16,
-            fork: "2.03",
+            fork: "2.05",
             upstream: "1.8",
             bufBytes: 128 * 1024,
             readEncodings: 0b11,
@@ -32,7 +32,38 @@ describe("Greaseweazle", () => {
         expect(gw.canRead("mfm")).toBe(true);
         expect(gw.canWrite("fm")).toBe(true);
         expect(gw.canWrite("mfm")).toBe(true);
-        expect(gw.description).toBe("Greaseweazle Logical 2.03");
+    });
+
+    it.each([
+        {
+            firmware: "2.05",
+            options: { features: 0b11 },
+            reads: true,
+            description: "Greaseweazle Logical 2.05 (logical mode, presets)",
+        },
+        {
+            firmware: "2.05 with the FDC engine running",
+            options: { features: 0b111 },
+            reads: true,
+            description: "Greaseweazle Logical 2.05 (logical mode, presets, FDC)",
+        },
+        {
+            firmware: "2.05 without logical mode",
+            options: { features: 0 },
+            reads: false,
+            description: "Greaseweazle Logical 2.05 (no features)",
+        },
+        {
+            firmware: "2.03, which has no tag",
+            options: { minor: 3 },
+            reads: true,
+            description: "Greaseweazle Logical 2.03",
+        },
+    ])("finds the modes of $firmware", async ({ options, reads, description }) => {
+        const { gw } = await opened(options);
+        expect(gw.canRead("fm")).toBe(reads);
+        expect(gw.canWrite("mfm")).toBe(reads);
+        expect(gw.description).toBe(description);
     });
 
     it.each([
