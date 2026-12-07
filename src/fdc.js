@@ -55,6 +55,7 @@ export class DiscController {
                     if (drive === this._currentDrive) this._pulsesCallback(pulses, count);
                 },
                 {
+                    isSelecting: () => drive === this._currentDrive,
                     isReading: () => drive === this._currentDrive && this._isReadingSectors,
                     sectorSought: () => (drive === this._currentDrive ? this._sectorSought : null),
                     trackToWrite: () => (drive === this._currentDrive ? this._trackToWrite : null),

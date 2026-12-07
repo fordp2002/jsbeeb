@@ -83,6 +83,9 @@ it all works.
 drive reads a track's pulses as the disc turns, and the 8271 and 1770 decode them. When the drive first reads a track
 of a `GreaseweazleDisc`, the disc asks the Greaseweazle for that track, as FM if the controller is in single density
 and MFM if it is in double density (the 1770 says which through `DiscDrive.isDoubleDensity`; the 8271 is always FM).
+The real motor is started as the emulated machine starts its own, if the drive is the one selected, so the first track
+waits only for what is left of its 0.75 second start.
+
 While the track is on its way, a fraction of a second, the emulator is held still, so the machine never sees the
 wait. A track read ahead is read without holding the emulator, which is held for it only if the controller wants it
 before it has arrived. The controllers say which sector they are after (`DiscDrive.sectorSought`), and the catalogue,

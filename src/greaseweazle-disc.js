@@ -457,7 +457,19 @@ export class GreaseweazleUnit {
         });
     }
 
+    /** Starts the drive's motor, so that the track asked for next waits only for what is left of its start. */
+    startMotor(drive) {
+        // What is wrong, the next read or write will say.
+        return this.greaseweazle.run(() => this._turn(drive)).catch(() => {});
+    }
+
     async _moveTo(drive, cylinder, head) {
+        await this._turn(drive);
+        await this.greaseweazle.seek(cylinder);
+        await this.greaseweazle.head(head);
+    }
+
+    async _turn(drive) {
         const { busType, unit } = driveSelection(drive);
         const gw = this.greaseweazle;
         await this._useBus(busType);
@@ -466,8 +478,6 @@ export class GreaseweazleUnit {
         await gw.select(unit);
         await gw.motor(unit, true);
         this._keepMotorOn(unit, drive);
-        await gw.seek(cylinder);
-        await gw.head(head);
     }
 
     async _untilMounted() {
@@ -579,6 +589,10 @@ export class GreaseweazleDisc extends Disc {
         this._unsent = null;
         this._lastSought = -1;
         this.loadNotes.push({ text: `A real disc, read through the Greaseweazle's drive ${drive}`, isOdd: false });
+        this._started = () => {
+            if (discDrive.isSelected && !this._failed) unit.startMotor(drive);
+        };
+        discDrive.addEventListener("startSpinning", this._started);
         this._stopped = () => {
             this._sendUnsent();
             this.forgetTracks();
@@ -591,6 +605,7 @@ export class GreaseweazleDisc extends Disc {
     /** Sends any track still unsent, then stops reading from and writing to the Greaseweazle; the tracks read stay. */
     detach() {
         this._sendUnsent();
+        this.discDrive.removeEventListener("startSpinning", this._started);
         this.discDrive.removeEventListener("stopSpinning", this._stopped);
         this.removeTrackWriteListener(this._writeBack);
     }

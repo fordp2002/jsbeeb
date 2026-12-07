@@ -24,6 +24,7 @@ const DataRegister = 7;
 const ControlMfmDrive0 = 0x21;
 const ControlMfmDrive0Side1 = 0x25;
 const ControlFmDrive0 = 0x29;
+const ControlFmDrive1 = 0x2a;
 
 const StatusBusy = 0x01;
 const StatusDrq = 0x02;
@@ -279,6 +280,21 @@ describe("GreaseweazleDisc", () => {
         expect(machine.fake.trackReads.map((r) => r.cylinder)).toEqual([2]);
         expect(bytes).toEqual(dfsSector(2, 9));
         expect(machine.fake.trackReads.filter((r) => r.cylinder === 2)).toHaveLength(1);
+    });
+
+    it("starts the real motor as the emulated one starts, if its drive is the one selected", async () => {
+        const { fake, fdc, disc } = await setup();
+        const start = async (control) => {
+            fdc.write(0, control);
+            fdc.write(CommandRegister, SeekCommand);
+            await disc.unit.greaseweazle.run(async () => {});
+        };
+        await start(ControlFmDrive1);
+        expect(fake.motors).toEqual(new Set());
+        fdc.write(0, 0);
+        await start(ControlFmDrive0);
+        expect(fake.motors).toEqual(new Set([0]));
+        expect(fake.cylindersSought).toEqual([]);
     });
 
     it("selects the drive and starts its motor again after the firmware's watchdog stops them", async () => {
