@@ -344,7 +344,7 @@ describe("the Settings form", () => {
     const Changed =
         "?model=Master&keyLayout=natural&displayMode=pal&coProcessor=true&tubeCpuMultiplier=2&hasEconet=true" +
         "&hasVideoNula=true" +
-        "&audioOutput=board&speakerAmount=0.5&microphoneChannel=1&greaseweazleReadAhead=true" +
+        "&audioOutput=board&speakerAmount=0.5&microphoneChannel=1&greaseweazleReadAhead=true&greaseweazleVerifyWrites=true" +
         "&mouseJoystickEnabled=true&speechOutput=true";
 
     const shown = (control) =>
@@ -423,6 +423,13 @@ describe("the Settings form", () => {
             {
                 id: "greaseweazleReadAhead",
                 label: "Read the rest of a DFS file ahead",
+                type: "checkbox",
+                value: true,
+                disabled: false,
+            },
+            {
+                id: "greaseweazleVerifyWrites",
+                label: "Check what is written to a real disc",
                 type: "checkbox",
                 value: true,
                 disabled: false,
@@ -530,7 +537,14 @@ describe("the Settings form", () => {
         document.querySelector('.model-menu a[data-target="Master"]').click();
         document.querySelector('.key-layout-menu a[data-value="natural"]').click();
         document.querySelector('.microphone-channel-option[data-value="1"]').click();
-        const checks = ["coProcessor", "hasEconet", "greaseweazleReadAhead", "mouseJoystickEnabled", "speechOutput"];
+        const checks = [
+            "coProcessor",
+            "hasEconet",
+            "greaseweazleReadAhead",
+            "greaseweazleVerifyWrites",
+            "mouseJoystickEnabled",
+            "speechOutput",
+        ];
         for (const id of checks) document.getElementById(id).click();
         const tube = document.getElementById("tubeCpuMultiplier");
         tube.value = 2;

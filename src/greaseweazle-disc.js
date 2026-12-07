@@ -2,9 +2,10 @@
 // A real disc in a drive on a Greaseweazle, standing in for a disc image. A track is read from the real
 // drive the first time the controller reads it, as FM if the controller is in single density (the DFS) or
 // MFM if in double density (the ADFS), with the emulator held still until it arrives. A track the controller
-// writes is written back to the real disc, whole and once, when the head leaves it or the motor stops.
+// writes is written back to the real disc once, when the head leaves it or the motor stops: only the sectors written
+// if the Greaseweazle has an FDC engine that can, or else the whole track.
 
-import { Disc, DiscConfig, buildFormattedTrack } from "./disc.js";
+import { Disc, DiscConfig, PulsesPerWord, SsdTrackSkew, buildFormattedTrack } from "./disc.js";
 import { IbmDiscFormat } from "./disc-format.js";
 import { Ack, BusType, GreaseweazleError, ReadFlags, SectorStatus } from "./greaseweazle.js";
 
@@ -27,6 +28,9 @@ const WriteLayouts = Object.freeze({
     fm: { gap4a: 16, gap2: 11, gap3: 16 },
     mfm: { gap4a: 60, gap2: 22, gap3: 57 },
 });
+
+// Cylinder, head, sector, size and CRC.
+const IdBytes = 6;
 
 const Unloaded = 0;
 const LoadedFm = 1;
@@ -80,6 +84,12 @@ export function sectorsFromTrackResult(result) {
     return sectors;
 }
 
+/** `sectors` of a DFS track in the order Acorn's formatters lay them round it, as Read Track does not say where they were. */
+function inDfsOrder(sectors, cylinder) {
+    const slot = ({ sector }) => (sector + cylinder * SsdTrackSkew) % FmSectorsPerTrack;
+    return sectors.toSorted((a, b) => slot(a) - slot(b));
+}
+
 /**
  * Where each file in a DFS catalogue lies, as the first and last sectors it takes, counting from track 0 sector 0.
  * @param {Uint8Array} entries the catalogue's second sector, which holds where each file is and how long
@@ -111,13 +121,12 @@ function cataloguedFiles({ sectors }) {
 }
 
 /**
- * The sectors of a track the controller has written, in the order they lie round it, as Write Track takes them.
- * @param {{findSectors: function(): object[]}} track a Disc's track
+ * Sectors the controller has written, in the order given, as Write Track and Write Sectors FDC take them.
+ * @param {object[]} found from a Disc's track's findSectors()
  * @returns {{encoding: import("./greaseweazle.js").Encoding, sectors: import("./greaseweazle.js").SectorToWrite[]}}
- * @throws if the track holds what Write Track cannot lay down
+ * @throws if they include what neither can lay down
  */
-export function sectorsToWrite(track) {
-    const found = track.findSectors();
+export function sectorsToWrite(found) {
     if (found.length === 0) throw new Error("it has no sectors");
     const sectors = found.map(({ header, isMfm, isDeleted, sectorData, hasHeaderCrcError, hasDataCrcError }) => {
         const [c, h, r] = header;
@@ -128,6 +137,48 @@ export function sectorsToWrite(track) {
         return { c, h, r, deleted: isDeleted, data: sectorData };
     });
     return { encoding: found[0].isMfm ? "mfm" : "fm", sectors };
+}
+
+/**
+ * `sectors` by sector number, split into what one command can take: consecutive numbers, on one cylinder by their IDs,
+ * all deleted or none.
+ * @param {import("./greaseweazle.js").SectorToWrite[]} sectors
+ */
+function consecutiveRuns(sectors) {
+    const runs = [];
+    for (const sector of sectors.toSorted((a, b) => a.r - b.r)) {
+        const last = runs.at(-1)?.at(-1);
+        if (last && sector.r === last.r + 1 && sector.c === last.c && sector.deleted === last.deleted)
+            runs.at(-1).push(sector);
+        else runs.push([sector]);
+    }
+    return runs;
+}
+
+/** Which sectors of a track the controller writes, by where its pulses land among the sector IDs there before. */
+class SectorsWritten {
+    /** @param {{findSectorIds: function(): object[]}} track before anything is written */
+    constructor(track) {
+        this._ids = track.findSectorIds().map(({ idPosBitOffset, pulsesPerByte }) => ({
+            start: Math.floor(idPosBitOffset / PulsesPerWord),
+            end: Math.ceil((idPosBitOffset + IdBytes * pulsesPerByte) / PulsesPerWord),
+        }));
+        this._written = new Set();
+        /** Whether the IDs are no longer those on the real disc: the track has been formatted. */
+        this.hasNewIds = this._ids.length === 0;
+    }
+
+    note(position) {
+        const index = this._ids.findLastIndex(({ start }) => start <= position);
+        if (index >= 0 && position < this._ids[index].end) this.hasNewIds = true;
+        else this._written.add(index >= 0 ? index : this._ids.length - 1);
+    }
+
+    /** @returns {object[]|null} those of `found`, the track's sectors now, that were written; null if it was formatted */
+    among(found) {
+        if (this.hasNewIds || found.length !== this._ids.length) return null;
+        return found.filter((_, index) => this._written.has(index));
+    }
 }
 
 /** @param {import("./greaseweazle.js").TrackResult} result */
@@ -178,11 +229,45 @@ export class GreaseweazleUnit {
      * @param {number} head
      * @param {import("./greaseweazle.js").Encoding} encoding
      * @param {import("./greaseweazle.js").SectorToWrite[]} sectors
+     * @param {boolean} [verify] whether to read the track back and throw if a sector is not as it was written
      */
-    writeTrack(drive, cylinder, head, encoding, sectors) {
-        return this._onTrack(drive, cylinder, head, () =>
-            this.greaseweazle.writeTrack(encoding, { sectors, ...WriteLayouts[encoding] }),
-        );
+    writeTrack(drive, cylinder, head, encoding, sectors, verify = false) {
+        return this._onTrack(drive, cylinder, head, async () => {
+            await this.greaseweazle.writeTrack(encoding, { sectors, ...WriteLayouts[encoding] });
+            if (verify) await this._verify(encoding, sectors);
+        });
+    }
+
+    /**
+     * Writes `sectors` into the track as it is, leaving the rest of it alone.
+     * @param {string} drive one of GreaseweazleDrives
+     * @param {number} cylinder
+     * @param {number} head
+     * @param {import("./greaseweazle.js").SectorToWrite[]} sectors ones Greaseweazle.canWriteSectors() allows
+     * @param {boolean} [verify] whether to read them back and throw if one is not as it was written
+     */
+    writeSectors(drive, cylinder, head, sectors, verify = false) {
+        return this._onTrack(drive, cylinder, head, async () => {
+            for (const run of consecutiveRuns(sectors)) await this.greaseweazle.writeSectors(run, { head, verify });
+        });
+    }
+
+    async _verify(encoding, sectors) {
+        for (const run of consecutiveRuns(sectors)) {
+            const { sectors: read } = await this.greaseweazle.readTrack(encoding, {
+                firstSector: run[0].r,
+                sectors: run.length,
+                sizeCode: Math.log2(run[0].data.length / 128),
+                flags: ReadFlags.anyCylinder | ReadFlags.anyHead | ReadFlags.noCache,
+            });
+            run.forEach(({ r, deleted, data }, i) => {
+                const isAsWritten =
+                    read[i].status === (deleted ? SectorStatus.deleted : SectorStatus.ok) &&
+                    data.every((byte, at) => byte === read[i].data[at]);
+                if (!isAsWritten)
+                    throw new GreaseweazleError(`sector ${r} did not read back as it was written`, Ack.okay);
+            });
+        }
     }
 
     /**
@@ -292,12 +377,12 @@ export class GreaseweazleUnit {
 export class GreaseweazleDisc extends Disc {
     /**
      * @param {{unit: GreaseweazleUnit, drive: string, discDrive: import("./disc-drive.js").DiscDrive,
-     *     physicalTracks?: number, readAhead?: boolean, writeable?: boolean,
+     *     physicalTracks?: number, readAhead?: boolean, writeable?: boolean, verifyWrites?: boolean,
      *     hold?: function(string): function(): void, onProblem?: function(string): void}} options
      *     `physicalTracks` is 40 for a 40 track drive on the Greaseweazle; `readAhead`, once the controller reads
      *     a sector of a file in the DFS catalogue, reads the rest of the file's tracks ahead; `writeable` writes
-     *     each track the controller writes back to the real disc; `hold` stops the emulator until the function
-     *     it returns is called
+     *     what the controller writes back to the real disc, and `verifyWrites` reads it back to check; `hold`
+     *     stops the emulator until the function it returns is called
      */
     constructor({
         unit,
@@ -306,6 +391,7 @@ export class GreaseweazleDisc extends Disc {
         physicalTracks = 80,
         readAhead = false,
         writeable = false,
+        verifyWrites = false,
         hold = () => () => {},
         onProblem = () => {},
     }) {
@@ -317,11 +403,16 @@ export class GreaseweazleDisc extends Disc {
         // A 40 track drive's heads are as far apart as two of the emulated 80 track drive's.
         this.is40Track = physicalTracks === 40;
         this.readAhead = readAhead;
+        this.verifyWrites = verifyWrites;
         this._hold = hold;
         this._onProblem = onProblem;
         this._loaded = new Uint8Array(IbmDiscFormat.tracksPerDisc * 2);
         /** @type {Uint32Array} pulses the controller has written on each track, so a read arriving after them is dropped */
         this._pulsesWritten = new Uint32Array(IbmDiscFormat.tracksPerDisc * 2);
+        /** @type {Map<number, SectorsWritten|null>} for each track written and not yet sent; null if it was never read */
+        this._sectorsWritten = new Map();
+        /** @type {Set<number>} tracks to read again, once nothing on them is unsent, as a write to them failed */
+        this._stale = new Set();
         /** @type {Map<number, {job: Promise<void>, release: (function(): void)|null}>} */
         this._pending = new Map();
         this._failed = false;
@@ -356,6 +447,7 @@ export class GreaseweazleDisc extends Disc {
     /** Drops every track read so far, so each is read afresh from the disc now in the drive. */
     forgetTracks() {
         this._loaded.fill(Unloaded);
+        this._stale.clear();
         this._failed = false;
         this._catalogues = [null, null];
         this._plan = null;
@@ -378,7 +470,13 @@ export class GreaseweazleDisc extends Disc {
     }
 
     writePulses(isSideUpper, track, position, pulses) {
-        ++this._pulsesWritten[(isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track];
+        const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        ++this._pulsesWritten[key];
+        if (!this._sectorsWritten.has(key)) {
+            const isAsOnDisc = this._loaded[key] !== Unloaded;
+            this._sectorsWritten.set(key, isAsOnDisc ? new SectorsWritten(this.getTrack(isSideUpper, track)) : null);
+        }
+        this._sectorsWritten.get(key)?.note(position);
         super.writePulses(isSideUpper, track, position, pulses);
     }
 
@@ -438,6 +536,10 @@ export class GreaseweazleDisc extends Disc {
     _fetch(isSideUpper, track, wanted, isNeeded) {
         if (this._failed || this._cylinder(track) >= this.physicalTracks) return null;
         const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        if (this._stale.has(key) && !this._sectorsWritten.has(key)) {
+            this._stale.delete(key);
+            this._loaded[key] = Unloaded;
+        }
         if (this._loaded[key] === wanted) return null;
         const reason = `reading track ${track} from the Greaseweazle`;
         const pendingKey = key * 4 + wanted;
@@ -483,13 +585,15 @@ export class GreaseweazleDisc extends Disc {
             this._blankTrack(isSideUpper, track);
             return;
         }
-        buildFormattedTrack(this.buildTrack(isSideUpper, track), encoding === "mfm", sectors);
+        const isMfm = encoding === "mfm";
+        const laidOut = isMfm ? sectors : inDfsOrder(sectors, cylinder);
+        buildFormattedTrack(this.buildTrack(isSideUpper, track), isMfm, laidOut);
     }
 
     /**
      * Keeps a track the controller has written until the head leaves it or the motor stops. Writes to it come in
      * bursts up to a few revolutions apart (the DFS's catalogue then a file's data, or a file written a sector at a
-     * time), and Write Track lays down the whole track, so it is sent once, with all of them.
+     * time), and each command to the Greaseweazle takes a revolution or more, so it is sent once, with all of them.
      */
     _noteWritten(isSideUpper, track) {
         const unsent = this._unsent;
@@ -508,26 +612,41 @@ export class GreaseweazleDisc extends Disc {
         this._write(unsent.isSideUpper, unsent.track, this.getTrack(unsent.isSideUpper, unsent.track));
     }
 
-    /** Writes a track the controller has written back to the real disc, holding the emulator until it is done. */
+    /**
+     * Writes what the controller has written on a track to the real disc. The emulator runs on meanwhile: a track it
+     * then needs is read after the write, as the Greaseweazle's jobs run in order.
+     */
     _write(isSideUpper, track, trackObj) {
         const cylinder = this._cylinder(track);
+        const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        const sectorsWritten = this._sectorsWritten.get(key);
+        this._sectorsWritten.delete(key);
         // The emulated drive erases the 96 tpi track beside one a 40 track drive writes, which it does not have.
         const isBetweenTracks = this.is40Track && track % 2 === 1;
         if (this._failed || isBetweenTracks || cylinder >= this.physicalTracks) return;
-        const notWritten = (why) => this._onProblem(`Track ${track} was not written to the real disc: ${why}`);
-        let toWrite;
+        const notWritten = (why) => {
+            this._stale.add(key);
+            this._onProblem(`Track ${track} was not written to the real disc: ${why}`);
+        };
+        const head = isSideUpper ? 1 : 0;
+        const { drive, unit, verifyWrites } = this;
+        let send;
         try {
-            toWrite = sectorsToWrite(trackObj);
+            const found = trackObj.findSectors();
+            const written = sectorsWritten?.among(found);
+            const some = written?.length ? sectorsToWrite(written) : null;
+            if (some && unit.greaseweazle.canWriteSectors(some.encoding, some.sectors)) {
+                send = () => unit.writeSectors(drive, cylinder, head, some.sectors, verifyWrites);
+            } else {
+                const { encoding, sectors } = sectorsToWrite(found);
+                this._loaded[key] = encoding === "mfm" ? LoadedMfm : LoadedFm;
+                send = () => unit.writeTrack(drive, cylinder, head, encoding, sectors, verifyWrites);
+            }
         } catch (e) {
             notWritten(e.message);
             return;
         }
-        const { encoding, sectors } = toWrite;
-        this._loaded[(isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track] =
-            encoding === "mfm" ? LoadedMfm : LoadedFm;
-        const release = this._hold(`writing track ${track} to the Greaseweazle`);
-        const job = this.unit
-            .writeTrack(this.drive, cylinder, isSideUpper ? 1 : 0, encoding, sectors)
+        const job = send()
             .then(
                 () => {},
                 (e) => {
@@ -536,10 +655,7 @@ export class GreaseweazleDisc extends Disc {
                     notWritten(e.message ?? `${e}`);
                 },
             )
-            .finally(() => {
-                this._writing.delete(job);
-                release();
-            });
+            .finally(() => this._writing.delete(job));
         this._writing.add(job);
     }
 

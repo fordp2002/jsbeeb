@@ -52,6 +52,9 @@ export class GreaseweazleDrives {
         settings.on("greaseweazleReadAhead", () => {
             for (const disc of this.discs) if (disc) disc.readAhead = !!settings.greaseweazleReadAhead;
         });
+        settings.on("greaseweazleVerifyWrites", () => {
+            for (const disc of this.discs) if (disc) disc.verifyWrites = !!settings.greaseweazleVerifyWrites;
+        });
         settings.on("greaseweazleTracks", () => {
             this.discs.forEach((disc, driveIndex) => {
                 if (disc) this._fitTracks(driveIndex, disc);
@@ -97,6 +100,7 @@ export class GreaseweazleDrives {
                 drive,
                 discDrive: this.fdc.drives[driveIndex],
                 readAhead: !!this.settings.greaseweazleReadAhead,
+                verifyWrites: !!this.settings.greaseweazleVerifyWrites,
                 hold: this.hold,
                 onProblem: (message) => this._problem(`Drive ${driveIndex}: ${message}`),
             });
@@ -169,7 +173,8 @@ export class GreaseweazleDrives {
             );
         }
         this.unit = new GreaseweazleUnit(greaseweazle);
-        this._setStatus(`${greaseweazle.description} connected`);
+        const fdcMode = greaseweazle.hasFdcSectorWrites ? ". DFS sectors are written in FDC mode" : "";
+        this._setStatus(`${greaseweazle.description} connected${fdcMode}`);
         return this.unit;
     }
 

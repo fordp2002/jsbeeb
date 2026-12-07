@@ -287,6 +287,20 @@ export const Parameters = {
             hint: "Once the DFS starts on a real disc's file in the catalogue, reads the rest of its tracks while it works",
         },
     },
+    greaseweazleVerifyWrites: {
+        type: ParamTypes.BOOL,
+        localToPage: true,
+        stored: true,
+        default: false,
+        field: {
+            type: "check",
+            section: "greaseweazle",
+            heading: "Verify writes",
+            label: "Check what is written to a real disc",
+            live: true,
+            hint: "Reads back what is written and says if it is wrong, which makes each write slower",
+        },
+    },
     mouseJoystickEnabled: {
         type: ParamTypes.BOOL,
         default: false,

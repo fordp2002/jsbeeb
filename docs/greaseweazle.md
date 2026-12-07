@@ -11,10 +11,11 @@ saved to and swapped like a real one.
 ## What it needs
 
 - A Greaseweazle running [Greaseweazle Logical](https://github.com/fordp2002/greaseweazle-firmware) firmware 2.01 or
-  later, which decodes sectors itself (logical mode, protocol 2; see its `docs/LOGICAL_MODE.md`). jsbeeb uses only
-  logical mode: stock firmware sends flux, which is far too slow to decode while the emulator waits, and the older
+  later, which decodes sectors itself (logical mode, protocol 2; see its `docs/LOGICAL_MODE.md`). jsbeeb
+  reads only with logical mode: stock firmware sends flux, which is far too slow to decode while the emulator waits, and the older
   0.x fork speaks protocol 1, which jsbeeb no longer speaks. jsbeeb says so when it finds either. 2.03 or later is
-  best: earlier firmware can hang if the disc is taken out part-way through a read.
+  best: earlier firmware can hang if the disc is taken out part-way through a read. The FDC image of 2.05 or later, on
+  an RP2350 board, also lets jsbeeb write single DFS sectors.
 - A browser with Web Serial: Chrome, Edge or another Chromium browser, or the jsbeeb desktop app. Firefox and Safari
   do not have it. On Linux a Flatpak or Snap browser is kept away from serial devices, so its port chooser says "No
   compatible devices found"; for Flatpak Chrome,
@@ -56,14 +57,16 @@ real disc is its own copy.
   Shugart cable) is read without looking.
 - **Greaseweazle drives** says whether its drives are 80 or 40 track. A 40 track drive's tracks are as far apart as
   two of an 80 track one's, so jsbeeb's drive is set to double step for it. The line under it says what is connected:
-  the firmware and, from 2.05, the features it has.
+  the firmware and, from 2.05, the features it has, and whether DFS sectors are written in FDC mode.
 - **Read ahead**: once the DFS reads a sector of a file in the disc's catalogue, the rest of the file's tracks are read
   ahead, one at a time, so a file spread over several tracks loads with less waiting. Nothing else is read ahead: not
   a catalogue, not tracks no catalogued file holds (a copy-protected loader's, say), and nothing on an ADFS disc. It is
   off by default.
+- **Verify writes**: what is written to a real disc is read back, and jsbeeb says if it is wrong. It makes each write
+  slower, by a revolution or so, and is off by default.
 
-All three are kept in the browser and can be given in the URL: `greaseweazleDrive=1`, `greaseweazleTracks=40`,
-`greaseweazleReadAhead=true`.
+All four are kept in the browser and can be given in the URL: `greaseweazleDrive=1`, `greaseweazleTracks=40`,
+`greaseweazleReadAhead=true`, `greaseweazleVerifyWrites=true`.
 
 ## How it works
 
@@ -86,41 +89,59 @@ A track is read only once the controller looks for sectors on it, so the tracks 
 sits on while the side or drive is changed, are never read. A track, once read, is kept until the emulated drive's
 motor stops, since the disc may be changed after that; it is then read afresh the next time.
 
-Logical mode writes whole tracks only (Write Track; Write Sector is reserved), so writing goes a track at a time. The
-controller writes pulses into jsbeeb's copy of the track as it does into an image. jsbeeb keeps the track until the
-head leaves it (a step, or the other side) or the motor stops, then decodes the sectors on it and writes the whole
-track, from index to index, with the emulator held still meanwhile: about two revolutions of the real drive. A track
-is written once for each visit of the head, however many times the filing system writes to it on that visit: the DFS
-writes its catalogue and then a new file's first sectors to track 0 a revolution apart, and writes a file a sector at
-a time two revolutions apart (ADFS three). Since the motor stops within a couple of seconds of the last write, what
-the machine saved is on the real disc by the time the drive light goes out, and the page asks before it is closed
-while a write is still to go. The sectors keep the IDs, order and deleted marks they had on jsbeeb's copy, so a sector the DFS wrote
-lands among the others as they were read, and a track the controller formatted keeps the formatter's interleave. A
-track that was read keeps its sectors but not their places: Read Track reports them by sector number, not where they
-lie, so jsbeeb's copy has them in number order from the index, and that is how the track is written back. The DFS
-reads it just as well, though the skew between tracks the real disc was formatted with is gone. The
-gaps are Acorn's: 16, 11 and 16 bytes (gap 4a, 2 and 3) for FM and 60, 22 and 57 for MFM. A track Write Track cannot
-lay down is left as it is on the real disc, and jsbeeb says why: a sector with a CRC error (the firmware writes only
-good CRCs, so writing one would mend damage that was read on purpose), a header with no data, mixed sizes or mixed
-FM and MFM.
+The controller writes pulses into jsbeeb's copy of a track as it does into an image. jsbeeb keeps the track until the
+head leaves it (a step, or the other side) or the motor stops, then sends what was written to the real disc, once for
+each visit of the head, however many times the filing system writes on that visit: the DFS writes its catalogue and
+then a new file's first sectors to track 0 a revolution apart, and writes a file a sector at a time two revolutions
+apart (ADFS three). The emulator runs on while a write goes out. The Greaseweazle is given its commands in order, so a
+track the machine then needs is read after the write. The last track is sent when the motor stops, so the real drive
+may still be writing for a moment after the emulated drive light goes out; the page asks before it is closed while a
+write is still to go.
+
+There are two ways to send a track:
+
+- **Only the sectors written**, with Write Sectors FDC, which finds each by its ID and replaces its data, as the BBC's
+  own controller does. The rest of the track, with its skew and gaps, is left alone, and a damaged sector elsewhere on
+  it does not matter. This needs a Greaseweazle with the FDC engine (an RP2350 board running the FDC image of 2.05 or
+  later), and is for DFS tracks only, as the engine does not write MFM yet. jsbeeb knows which sectors were written
+  from where the controller's pulses landed among the sector IDs. The IDs must name the cylinder they were read with,
+  so a sector that is not found is reported, and the whole track is never written instead: the disc may have been
+  changed.
+- **The whole track**, from index to index, with logical mode's Write Track, which every board has. It is used for ADFS,
+  for a track the machine formatted (its IDs were written too), and for everything without the FDC engine. The sectors
+  keep the IDs, order and deleted marks they had on jsbeeb's copy, so a track the controller formatted keeps the
+  formatter's interleave. A track that was read keeps its sectors but not their places, as Read Track reports them by
+  sector number, not where they lie. jsbeeb lays a DFS track out with Acorn's skew, sector 0 three places later on each
+  track, so that the machine is ready for it after a step, and an ADFS track in number order; that is how the track is
+  written back. The gaps (4a, 2 and 3) are 16, 11 and 16 bytes for FM, as the 8271 formatter on Acorn's Welcome disc
+  (FORM80 1.05) lays them, where the `*FORM` of DFS 2.26 has a gap 3 of 19; and 60, 22 and 57 for MFM.
+
+Sector writes are used even when every sector of a track was written, since a save on a BBC never lays a track out
+afresh. On a Gotek that is slow, about 1250 ms for ten sectors against 330 ms for a whole track, at least partly because
+FlashFloppy restarts its rotation after each sector written.
+
+What neither can lay down is left as it is on the real disc, and jsbeeb says why: a sector with a CRC error (the
+firmware writes only good CRCs, so writing one would mend damage that was read on purpose), a header with no data,
+mixed sizes or mixed FM and MFM. After a write that failed, the track is read again when it is next wanted, so the
+machine sees what the disc holds.
 
 On connecting, jsbeeb asks the firmware what it is with the start-up query the `gw` tools use (`CMD_GET_INFO` index 0).
 Greaseweazle Logical 2.05 and later puts a `GL` tag there, with its version and the features it has: logical mode,
 the preset commands, the FDC engine and Probe Drive. Firmware with no tag is stock or older than 2.05, so jsbeeb asks
 for the logical mode block (index 64) to find out which; with a tag it asks only if logical mode is among the
-features. That block says which encodings can be read and written. jsbeeb uses only logical mode so far; the other
-features are shown but not used.
+features. That block says which encodings can be read and written; if the FDC engine is among the features, its own
+block (index 65) says which it can write. Presets and Probe Drive are shown but not used.
 
 `src/greaseweazle.js` speaks the Greaseweazle's USB protocol over a Web Serial port: the stock commands to select a
-drive, start its motor and seek, and logical mode's Read Track and Write Track, with FM or MFM as the encoding, and `src/web/greaseweazle-drives.js`
+drive, start its motor and seek, logical mode's Read Track and Write Track, with FM or MFM as the encoding, and the FDC
+engine's Write Sectors, and `src/web/greaseweazle-drives.js`
 turns a `greaseweazle:` reference into a `GreaseweazleDisc` for the drive it is loaded into, connecting to the port
 when the first one goes in and letting it go when the last comes out.
 
 ## Limits
 
-- Writes are whole tracks with Acorn's gaps, so a track laid out otherwise (copy protection, a sector whose ID claims
-  a size its data does not have) is rewritten in the standard layout, or not written at all if it has a CRC error.
-  Nothing is read back to check a write.
+- A whole-track write uses Acorn's gaps, so a track laid out otherwise (copy protection, a sector whose ID claims a size
+  its data does not have) is rewritten in the standard layout, or not written at all if it has a CRC error.
 - Acorn formats only: 10 sectors of 256 bytes per FM track (DFS) and 16 per MFM track (ADFS L, M and S).
 - FlashFloppy's Direct Access, which Gotek image selectors (Richard Broadhurst's, for one) use to change the Gotek's
   image from the BBC, does not work; [greaseweazle-direct-access.md](greaseweazle-direct-access.md) says what it would

@@ -608,7 +608,7 @@ export class DiscConfig {
 
 // Acorn's *FORM puts each track's sector 0 three slots later than the track before, as do Greaseweazle and FlashFloppy
 // for SSDs, which leaves room to step and settle before it comes round.
-const SsdTrackSkew = 3;
+export const SsdTrackSkew = 3;
 
 // Both formats' sectors are 256 bytes, which an ID record's length code gives as 128 << 1.
 const SectorLengthCode = 1;

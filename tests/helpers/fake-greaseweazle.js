@@ -10,6 +10,8 @@ const Ack = {
     noUnit: 7,
     badLogicalArgs: 15,
     notImplemented: 16,
+    badPreset: 20,
+    presetNoTrack: 21,
 };
 const Encodings = ["fm", "mfm"];
 const DefinedEncodings = 9;
@@ -22,6 +24,12 @@ const LogicalInfoProtocol1 = [1, 0x0f, 30, 1, 0, 2, 16];
 // The wires a unit's select and motor are on, as the firmware drives them.
 const SelectWires = { 1: [14, 12], 2: [10, 12, 14, 6] };
 const MotorWires = { 1: [10, 16], 2: [16, 16, 16, 16] };
+const FdcFeature = 4;
+// api_version, the engine running, max_size_code, max_sectors, then the encodings read, formatted and written: FM only.
+const FdcInfo = [2, 2, 7, 255, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+// acorn.dfs.ds80, the only preset the fake knows.
+const DfsPreset = { number: 8, cylinders: 80, heads: 2, sectors: 10 };
+const PresetFlags = { anyHead: 2, deleted: 16, verify: 32 };
 const WriteSectorBytes = 8;
 const WriteResultBytes = 16;
 
@@ -72,10 +80,11 @@ export function adfsSectors(image) {
 
 export class FakeGreaseweazle {
     /**
-     * @param {{protocol?: 0|1|2, minor?: number, features?: number, noDisc?: boolean, writeProtected?: boolean, wiring?: FakeDrive[]}} [options]
+     * @param {{protocol?: 0|1|2, minor?: number, features?: number, noDisc?: boolean, writeProtected?: boolean,
+     *     spoilsWrites?: boolean, wiring?: FakeDrive[]}} [options]
      *     `protocol` is the logical-mode protocol the firmware speaks: 0 for stock firmware, 1 for the older fork
      *     (which the fake reports but does not run); `minor`, of protocol 2's firmware 2.x; `features`, the bits
-     *     2.05 and later sends: 1 logical mode, 2 presets, 4 FDC; `wiring`, the drives on the cable, without which every unit
+     *     2.05 and later sends: 1 logical mode, 2 presets, 4 FDC; `spoilsWrites`, whether what is written reads back wrong; `wiring`, the drives on the cable, without which every unit
      *     has a turning disc
      */
     constructor({
@@ -84,6 +93,7 @@ export class FakeGreaseweazle {
         features = 0b11,
         noDisc = false,
         writeProtected = false,
+        spoilsWrites = false,
         wiring = null,
     } = {}) {
         this.protocol = protocol;
@@ -93,7 +103,11 @@ export class FakeGreaseweazle {
         this.wiring = wiring;
         this.bus = null;
         this.writeProtected = writeProtected;
-        /** @type {{entry: object, length: number, received: number[]}|null} a Write Track's data, still arriving */
+        this.spoilsWrites = spoilsWrites;
+        /**
+         * @type {{entry: object, length: number, received: number[], finish: function(object, number[]): void}|null}
+         *     a write's data, still arriving
+         */
         this._writeBody = null;
         /** @type {Map<string, FakeSector[]>} sectors by drive, cylinder and head */
         this._tracks = new Map();
@@ -175,6 +189,15 @@ export class FakeGreaseweazle {
         return this.commands.filter((c) => c.trackWrite?.sectors).map((c) => c.trackWrite);
     }
 
+    /** The Write Sectors FDC commands carried out, as {unit, cylinder, head, c, first, count, flags}. */
+    get sectorWrites() {
+        return this.commands.filter((c) => c.sectorWrite).map((c) => c.sectorWrite);
+    }
+
+    get hasFdc() {
+        return this.protocol === 2 && this.minor >= FirstTaggedMinor && (this.features & FdcFeature) !== 0;
+    }
+
     /** The sectors now on a track of the disc in drive `unit`. */
     sectorsOn(unit, cylinder, head) {
         return this._tracks.get(`${unit}:${cylinder}:${head}`) ?? [];
@@ -203,9 +226,11 @@ export class FakeGreaseweazle {
                         firmware.set([0x47, 0x4c, ...version, this.features], 20);
                     return this._reply([0, Ack.okay, ...firmware]);
                 }
-                const info = [null, LogicalInfoProtocol1, logicalInfo(this.minor)][this.protocol];
-                if (args[0] === 64 && info)
-                    return this._reply([0, Ack.okay, ...info, ...new Array(32 - info.length).fill(0)]);
+                const info =
+                    args[0] === 64
+                        ? [null, LogicalInfoProtocol1, logicalInfo(this.minor)][this.protocol]
+                        : args[0] === 65 && this.hasFdc && FdcInfo;
+                if (info) return this._reply([0, Ack.okay, ...info, ...new Array(32 - info.length).fill(0)]);
                 return this._reply([0, Ack.badCommand]);
             }
             case 2:
@@ -275,7 +300,31 @@ export class FakeGreaseweazle {
                     nr,
                     n,
                 };
-                this._writeBody = { entry, length: nr * (WriteSectorBytes + (128 << n)), received: [] };
+                this._writeBody = {
+                    entry,
+                    length: nr * (WriteSectorBytes + (128 << n)),
+                    received: [],
+                    finish: ({ trackWrite }, received) => this._finishTrackWrite(trackWrite, received),
+                };
+                return this._reply([cmd, Ack.okay]);
+            }
+            case 83: {
+                if (!this.hasFdc || args.length !== 9) return this._reply([cmd, Ack.badCommand]);
+                const [presetLow, presetHigh, c, head, first, count, flags] = args;
+                if ((presetLow | (presetHigh << 8)) !== DfsPreset.number) return this._reply([cmd, Ack.badPreset]);
+                if (c >= DfsPreset.cylinders || head >= DfsPreset.heads) return this._reply([cmd, Ack.presetNoTrack]);
+                if (count === 0 || first + count > DfsPreset.sectors) return this._reply([cmd, Ack.badLogicalArgs]);
+                if (this.writeProtected) return this._reply([cmd, Ack.writeProtected]);
+                const { unit, cylinder } = this;
+                this._writeBody = {
+                    entry,
+                    length: count * 256,
+                    received: [],
+                    finish: (written, received) => {
+                        written.sectorWrite = { unit, cylinder, head: this.head, c, first, count, flags };
+                        this._finishSectorWrite(written.sectorWrite, received);
+                    },
+                };
                 return this._reply([cmd, Ack.okay]);
             }
             default:
@@ -288,17 +337,51 @@ export class FakeGreaseweazle {
         body.received.push(...chunk);
         if (body.received.length < body.length) return;
         this._writeBody = null;
-        const write = body.entry.trackWrite;
+        body.finish(body.entry, body.received);
+    }
+
+    /** What reading back data just written gives. */
+    _asStored(data) {
+        return this.spoilsWrites ? data.map((byte) => byte ^ 1) : data;
+    }
+
+    _finishSectorWrite({ unit, cylinder, head, c, first, count, flags }, received) {
+        const onTrack = this.sectorsOn(unit, cylinder, head);
+        const entries = [];
+        let good = 0;
+        for (let i = 0; i < count; ++i) {
+            const r = first + i;
+            const at = onTrack.findIndex(
+                (s) => s.c === c && s.r === r && (s.h === 0 || flags & PresetFlags.anyHead) && s.encoding !== "mfm",
+            );
+            let status = 1;
+            if (at >= 0) {
+                const { h } = onTrack[at];
+                const data = this._asStored(Uint8Array.from(received.slice(i * 256, (i + 1) * 256)));
+                const mark = flags & PresetFlags.deleted ? { status: 5 } : {};
+                onTrack[at] = { c, h, r, data, encoding: "fm", ...mark };
+                status = this.spoilsWrites && flags & PresetFlags.verify ? 6 : 0;
+            }
+            if (status === 0) ++good;
+            entries.push(status, c, 0, r, 1, 1, 0, 0);
+        }
+        this._reply([Ack.okay, count, good, ...new Array(17).fill(0), ...entries]);
+    }
+
+    _finishTrackWrite(write, received) {
         const size = 128 << write.n;
         const dataStart = write.nr * WriteSectorBytes;
         write.sectors = [];
         for (let i = 0; i < write.nr; ++i) {
-            const [c, h, r, n, flags] = body.received.slice(i * WriteSectorBytes, (i + 1) * WriteSectorBytes);
-            const data = Uint8Array.from(body.received.slice(dataStart + i * size, dataStart + (i + 1) * size));
+            const [c, h, r, n, flags] = received.slice(i * WriteSectorBytes, (i + 1) * WriteSectorBytes);
+            const data = Uint8Array.from(received.slice(dataStart + i * size, dataStart + (i + 1) * size));
             write.sectors.push({ c, h, r, n, data, encoding: write.encoding, ...(flags & 1 ? { status: 5 } : {}) });
         }
         // Writing a track lays down everything on it afresh.
-        this._tracks.set(`${write.unit}:${write.cylinder}:${write.head}`, write.sectors.slice());
+        this._tracks.set(
+            `${write.unit}:${write.cylinder}:${write.head}`,
+            write.sectors.map((sector) => ({ ...sector, data: this._asStored(sector.data) })),
+        );
         const result = new Uint8Array(WriteResultBytes);
         const view = new DataView(result.buffer);
         result[0] = Ack.okay;

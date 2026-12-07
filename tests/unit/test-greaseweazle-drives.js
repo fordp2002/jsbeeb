@@ -205,13 +205,25 @@ describe("GreaseweazleDrives", () => {
         expect(disc.physicalTracks).toBe(80);
     });
 
-    it("reads ahead as the setting says, changing a real disc in place", async () => {
-        const { realDiscs, fdc, putIn } = setup({ settings: { greaseweazleReadAhead: true } });
+    it.each([
+        { setting: "greaseweazleReadAhead", property: "readAhead" },
+        { setting: "greaseweazleVerifyWrites", property: "verifyWrites" },
+    ])("follows $setting, changing a real disc in place", async ({ setting, property }) => {
+        const { realDiscs, fdc, putIn } = setup({ settings: { [setting]: true } });
         await putIn(0, "A");
         const disc = fdc.drives[0].disc;
-        expect(disc.readAhead).toBe(true);
-        realDiscs.settings.set({ greaseweazleReadAhead: false });
-        expect(disc.readAhead).toBe(false);
+        expect(disc[property]).toBe(true);
+        realDiscs.settings.set({ [setting]: false });
+        expect(disc[property]).toBe(false);
+    });
+
+    it("says DFS sectors are written in FDC mode when the Greaseweazle has an FDC engine", async () => {
+        const serial = new FakeSerial({ granted: [new FakeGreaseweazle({ features: 0b111 })] });
+        const { realDiscs, putIn } = setup({ serial });
+        await putIn(0, "A");
+        expect(realDiscs.status).toBe(
+            "Greaseweazle Logical 2.05 (logical mode, presets, FDC) connected. DFS sectors are written in FDC mode",
+        );
     });
 
     it("asks for the Greaseweazle when the browser has not been allowed one, then uses it", async () => {

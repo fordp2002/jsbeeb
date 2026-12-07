@@ -185,6 +185,25 @@ describe("reading a real disc through a Greaseweazle", function () {
         expect(file.data).toEqual(Uint8Array.from({ length: 256 }, (_, i) => i));
     });
 
+    it("lets DFS 1.2 on the 8271 save a file with the FDC engine, writing only its sectors and the catalogue", async () => {
+        const fake = new FakeGreaseweazle({ features: 0b111 });
+        fake.insert(0, dfsSectors(dfsImage("REAL", 10 * 40 + 3, 0x5a)));
+        const { testMachine, disc } = await machineReading("B-DFS1.2", fake, { writeable: true });
+
+        await testMachine.type("*SAVE SAVED 8000+1000");
+        await testMachine.runUntilInput();
+        await testMachine.runFor(UntilMotorStops);
+        await disc.settled();
+
+        expect(fake.trackWrites).toEqual([]);
+        expect(fake.sectorWrites.map(({ cylinder, first, count }) => [cylinder, first, count])).toEqual([
+            [0, 0, 10],
+            [1, 0, 8],
+        ]);
+        expect(textOf(fake.sectorsOn(0, 0, 0), 0)).toContain("SAVED");
+        expect(matchesCopy(fake, disc, 2)).toBe(true);
+    });
+
     it("lets ADFS on the 1770 save a file to it, with MFM Write Tracks", async () => {
         const fake = new FakeGreaseweazle();
         fake.insert(0, adfsSectors(adfsImage("REAL", 0xa7)));

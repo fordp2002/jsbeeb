@@ -439,8 +439,8 @@ sudo rpm -i out/dist/jsbeeb-<version>.x86_64.rpm
 - `disc1=greaseweazle:auto` - puts the real disc in a drive on a Greaseweazle into drive 0, from whichever of its
   drives has a disc in it; `greaseweazle:1` names the drive (`A` or `B` on a PC cable, `0` to `3` on a Shugart
   cable). `greaseweazleDrive=1` makes `auto` read that drive without looking, `greaseweazleReadAhead=true` reads the
-  rest of a DFS file ahead once it is being read, and `greaseweazleTracks=40` says the Greaseweazle's drives are 40
-  track. See [docs/greaseweazle.md](docs/greaseweazle.md)
+  rest of a DFS file ahead once it is being read, `greaseweazleVerifyWrites=true` reads back what is written to check
+  it, and `greaseweazleTracks=40` says the Greaseweazle's drives are 40 track. See [docs/greaseweazle.md](docs/greaseweazle.md)
 - `tape=XXX` - loads tape XXX (from the `tapes/` directory)
 - `tape=sth:ZZZ` - loads tape ZZZ from the Stairway to Hell archive
 - `tape=github:OWNER/REPO/PATH` - loads a tape from a public GitHub repo, as `disc1=github:` does a disc

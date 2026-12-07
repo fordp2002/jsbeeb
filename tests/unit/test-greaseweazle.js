@@ -140,6 +140,37 @@ describe("Greaseweazle", () => {
         expect(fake.trackWrites[0].gaps.gapByte).toBe(0xff);
     });
 
+    it("writes sectors with the FDC engine, sending the request and their data as the protocol lays out", async () => {
+        const { fake, gw } = await opened({ features: 0b111 });
+        const image = new Uint8Array(80 * 10 * 256).fill(0xe5);
+        fake.insert(0, dfsSectors(image));
+        const sectors = [3, 4].map((r) => ({ c: 5, h: 0, r, deleted: false, data: new Uint8Array(256).fill(r) }));
+        expect(gw.canWriteSectors("fm", sectors)).toBe(true);
+        await gw.run(async () => {
+            await gw.select(0);
+            await gw.seek(5);
+            await gw.writeSectors(sectors, { verify: true });
+        });
+        // preset 8 (acorn.dfs.ds80), cyl, head, first, count, flags (any head, verify), max_revs, fill
+        expect(fake.commands.at(-1)).toMatchObject({ cmd: 83, args: [8, 0, 5, 0, 3, 2, 0x22, 3, 0] });
+        expect(fake.sectorsOn(0, 5, 0).map((s) => s.data[0])).toEqual([
+            0xe5, 0xe5, 0xe5, 3, 4, 0xe5, 0xe5, 0xe5, 0xe5, 0xe5,
+        ]);
+        await gw.run(() => gw.seek(6));
+        await expect(gw.run(() => gw.writeSectors(sectors))).rejects.toThrow("sector 3 was not found");
+    });
+
+    it.each([
+        { what: "MFM sectors", encoding: "mfm" },
+        { what: "a cylinder no DFS disc has", sector: { c: 80 } },
+        { what: "a sector number no DFS track has", sector: { r: 10 } },
+        { what: "512 byte sectors", sector: { data: new Uint8Array(512) } },
+        { what: "anything without the engine", features: 0b11 },
+    ])("does not offer to write $what with the FDC engine", async ({ encoding = "fm", sector, features = 0b111 }) => {
+        const { gw } = await opened({ features });
+        expect(gw.canWriteSectors(encoding, [{ c: 5, h: 0, r: 3, data: new Uint8Array(256), ...sector }])).toBe(false);
+    });
+
     it.each([
         {
             refusal: "a write protected disc",

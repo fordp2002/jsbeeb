@@ -88,6 +88,7 @@ async function setup({
     physicalTracks = 80,
     readAhead = false,
     writeable = false,
+    verifyWrites = false,
     fake = new FakeGreaseweazle(),
 } = {}) {
     fake.insert(0, sectors);
@@ -110,6 +111,7 @@ async function setup({
         physicalTracks,
         readAhead,
         writeable,
+        verifyWrites,
         hold: (reason) => {
             state.reasons.push(reason);
             state.maxHolds = Math.max(state.maxHolds, ++state.holds);
@@ -431,10 +433,12 @@ describe("GreaseweazleDisc", () => {
             const [write] = machine.fake.trackWrites;
             expect(write).toMatchObject({ encoding: "fm", unit: 0, cylinder: 3, head: 0 });
             expect(write.gaps).toEqual({ gap4a: 16, gap1: 0, gap2: 11, gap3: 16, gapByte: 0xff });
-            expect(write.sectors.map((s) => s.r)).toEqual([...Array(10).keys()]);
-            expect(write.sectors[7].data).toEqual(newData);
-            expect(Array.from(write.sectors[6].data)).toEqual(dfsSector(3, 6));
-            expect(machine.state.reasons).toContain("writing track 3 to the Greaseweazle");
+            // Acorn's skew puts sector 0 three places later on each track.
+            expect(write.sectors.map((s) => s.r)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 0]);
+            const written = (r) => Array.from(write.sectors.find((s) => s.r === r).data);
+            expect(written(7)).toEqual(Array.from(newData));
+            expect(written(6)).toEqual(dfsSector(3, 6));
+            expect(machine.state.reasons).toEqual(["reading track 3 from the Greaseweazle"]);
             expect(machine.state.problems).toEqual([]);
 
             const { bytes } = await readSector(machine, { control: ControlFmDrive0, track: 3, sector: 7 });
@@ -453,7 +457,7 @@ describe("GreaseweazleDisc", () => {
             await machine.disc.settled();
             const writes = machine.fake.trackWrites;
             expect(writes.map((w) => w.cylinder)).toEqual([3]);
-            expect([7, 8].map((r) => writes[0].sectors[r].data)).toEqual([newData, newData]);
+            expect([7, 8].map((r) => writes[0].sectors.find((s) => s.r === r).data)).toEqual([newData, newData]);
             const sent = machine.fake.commands.filter((c) => c.trackRead || c.trackWrite?.sectors);
             expect(sent.map((c) => (c.trackRead ? `read ${c.trackRead.cylinder}` : "write"))).toEqual([
                 "read 3",
@@ -510,6 +514,135 @@ describe("GreaseweazleDisc", () => {
             expect(machine.state.problems).toEqual([
                 "Track 4 was not written to the real disc: sector 2 has a CRC error",
             ]);
+        });
+
+        it.each([
+            { how: "a whole track", features: 0b11 },
+            { how: "sectors", features: 0b111 },
+        ])("verifies $how if asked, and reads the track again when it is wrong", async ({ features }) => {
+            const write = { control: ControlFmDrive0, track: 3, sector: 7, data: newData };
+            for (const { spoilsWrites, verifyWrites, problems } of [
+                { spoilsWrites: false, verifyWrites: true, problems: [] },
+                { spoilsWrites: true, verifyWrites: false, problems: [] },
+                { spoilsWrites: true, verifyWrites: true, problems: [/^Track 3 was not .* did not read back/] },
+            ]) {
+                const fake = new FakeGreaseweazle({ features, spoilsWrites });
+                const machine = await setup({ writeable: true, verifyWrites, fake });
+                await writeSector(machine, write);
+                await readSector(machine, { control: ControlFmDrive0, track: 4, sector: 0 });
+                expect(machine.state.problems).toEqual(problems.map((p) => expect.stringMatching(p)));
+                const { bytes } = await readSector(machine, write);
+                const isReread = problems.length > 0;
+                expect(bytes).toEqual(Array.from(newData, (byte) => (isReread ? byte ^ 1 : byte)));
+            }
+        });
+
+        describe("with an FDC engine", () => {
+            const withFdc = () => new FakeGreaseweazle({ features: 0b111 });
+
+            it("writes only the sectors the controller wrote, once, in as few commands as their numbers allow", async () => {
+                const machine = await setup({ writeable: true, fake: withFdc() });
+                for (const sector of [8, 2, 7, 2])
+                    await writeSector(machine, { control: ControlFmDrive0, track: 3, sector, data: newData });
+                expect(machine.fake.sectorWrites).toEqual([]);
+                await waitForMotorToStop(machine);
+                await machine.disc.settled();
+                expect(
+                    machine.fake.sectorWrites.map(({ cylinder, c, first, count }) => [cylinder, c, first, count]),
+                ).toEqual([
+                    [3, 3, 2, 1],
+                    [3, 3, 7, 2],
+                ]);
+                expect(machine.fake.trackWrites).toEqual([]);
+                const data = machine.fake.sectorsOn(0, 3, 0).map((s) => Array.from(s.data));
+                const expected = [...Array(10).keys()].map((r) =>
+                    [2, 7, 8].includes(r) ? Array.from(newData) : dfsSector(3, r),
+                );
+                expect(data).toEqual(expected);
+                expect(machine.state.problems).toEqual([]);
+            });
+
+            it("writes every sector of a track as sectors too, as a save on a BBC never lays a track out afresh", async () => {
+                const machine = await setup({ writeable: true, fake: withFdc() });
+                for (let sector = 0; sector < 10; ++sector)
+                    await writeSector(machine, { control: ControlFmDrive0, track: 3, sector, data: newData });
+                await waitForMotorToStop(machine);
+                await machine.disc.settled();
+                expect(machine.fake.sectorWrites.map(({ first, count }) => [first, count])).toEqual([[0, 10]]);
+                expect(machine.fake.trackWrites).toEqual([]);
+            });
+
+            it("writes beside a damaged sector, which it leaves as it is", async () => {
+                const sectors = dfsSectors(DfsImage);
+                const damaged = sectors.find((s) => s.cylinder === 4 && s.sector.r === 2).sector;
+                damaged.status = SectorStatus.dataCrcError;
+                const machine = await setup({ sectors, writeable: true, fake: withFdc() });
+                await writeSector(machine, { control: ControlFmDrive0, track: 4, sector: 5, data: newData });
+                await waitForMotorToStop(machine);
+                await machine.disc.settled();
+                expect(machine.fake.sectorWrites.map(({ first, count }) => [first, count])).toEqual([[5, 1]]);
+                expect(machine.fake.sectorsOn(0, 4, 0)[2]).toBe(damaged);
+                expect(machine.state.problems).toEqual([]);
+            });
+
+            it("writes a track whole once its IDs have been written, as a formatter does", async () => {
+                const machine = await setup({ writeable: true, fake: withFdc() });
+                await readSector(machine, { control: ControlFmDrive0, track: 5, sector: 0 });
+                const track = machine.disc.getTrack(false, 5);
+                for (const [position, pulses] of track.pulses2Us.slice(0, track.length).entries())
+                    machine.disc.writePulses(false, 5, position, pulses);
+                machine.disc.flushWrites();
+                await waitForMotorToStop(machine);
+                await machine.disc.settled();
+                expect(machine.fake.sectorWrites).toEqual([]);
+                expect(machine.fake.trackWrites.map((w) => [w.cylinder, w.sectors.length])).toEqual([[5, 10]]);
+            });
+
+            it("writes an ADFS track whole, as the engine writes only FM", async () => {
+                const machine = await setup({ sectors: adfsSectors(AdfsImage), writeable: true, fake: withFdc() });
+                await writeSector(machine, { control: ControlMfmDrive0, track: 12, sector: 15, data: newData });
+                await waitForMotorToStop(machine);
+                await machine.disc.settled();
+                expect(machine.fake.sectorWrites).toEqual([]);
+                expect(machine.fake.trackWrites.map((w) => [w.encoding, w.cylinder])).toEqual([["mfm", 12]]);
+            });
+
+            it("keeps what was written to a track again before an earlier write to it failed", async () => {
+                const machine = await setup({ writeable: true, fake: withFdc() });
+                const { disc, fake, fdc, state } = machine;
+                const onTrack3 = { control: ControlFmDrive0, track: 3 };
+                await writeSector(machine, { ...onTrack3, sector: 7, data: newData });
+                const onDisc = fake.sectorsOn(0, 3, 0);
+                onDisc.splice(7, 1);
+
+                let letGo;
+                disc.unit.greaseweazle.run(() => new Promise((resolve) => (letGo = resolve)));
+                fdc.write(DataRegister, 4);
+                await runCommand(machine, SeekCommand);
+                await writeSector(machine, { ...onTrack3, sector: 2, data: newData });
+                expect(state.problems).toEqual([]);
+                letGo();
+                await disc.settled();
+                expect(state.problems).toEqual([expect.stringContaining("sector 7 was not found")]);
+
+                expect((await readSector(machine, { ...onTrack3, sector: 2 })).bytes).toEqual(Array.from(newData));
+                await readSector(machine, { control: ControlFmDrive0, track: 4, sector: 0 });
+                expect(onDisc.find((s) => s.r === 2).data).toEqual(newData);
+                const { status } = await readSector(machine, { ...onTrack3, sector: 7 });
+                expect(status & StatusRecordNotFound).toBe(StatusRecordNotFound);
+            });
+
+            it("does not fall back to the whole track when the disc has been changed for another", async () => {
+                const machine = await setup({ writeable: true, fake: withFdc() });
+                await writeSector(machine, { control: ControlFmDrive0, track: 3, sector: 7, data: newData });
+                machine.fake.sectorsOn(0, 3, 0).length = 0;
+                await waitForMotorToStop(machine);
+                await machine.disc.settled();
+                expect(machine.fake.trackWrites).toEqual([]);
+                expect(machine.state.problems).toEqual([
+                    "Track 3 was not written to the real disc: sector 7 was not found",
+                ]);
+            });
         });
     });
 });
