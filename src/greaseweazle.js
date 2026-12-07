@@ -18,6 +18,7 @@ const Cmd = Object.freeze({
     setBusType: 14,
     readTrack: 64,
     writeTrack: 66,
+    detectGotek: 80,
     writeSectorsFdc: 83,
 });
 
@@ -31,6 +32,7 @@ const ForkFeatures = Object.freeze({
     presets: 1 << 1,
     FDC: 1 << 2,
     "Probe Drive": 1 << 3,
+    "Detect Gotek": 1 << 4,
 });
 
 export const Ack = Object.freeze({
@@ -105,6 +107,7 @@ const InfoBytes = 32;
 const ResultBytes = 20;
 const SectorEntryBytes = 8;
 const WriteResultBytes = 16;
+const GotekResultBytes = 20;
 // The flux stream: a byte of 1 to 249 is one interval, 250 to 254 starts a two-byte one, 255 an opcode with four
 // bytes after it, and 0 ends the stream (no other byte is ever 0).
 const FluxEnd = 0;
@@ -121,6 +124,7 @@ const RevolutionMs = 200;
 const DefaultRevolutions = 3;
 // The firmware gives up on an FDC command after this long.
 const FdcTimeoutMs = 15000;
+const DetectGotekTimeoutMs = 6000;
 
 const forkVersion = (major, minor) => `${major}.${String(minor).padStart(2, "0")}`;
 
@@ -240,6 +244,10 @@ export class Greaseweazle {
     canWrite(encoding) {
         if (this.logical?.apiVersion !== LogicalApiVersion) return false;
         return (this.logical.writeEncodings & (1 << LogicalEncoding[encoding])) !== 0;
+    }
+
+    get canDetectGotek() {
+        return !!this.firmware?.fork?.features.includes("Detect Gotek");
     }
 
     /** Whether an FDC engine is running that can write single DFS sectors. */
@@ -397,6 +405,18 @@ export class Greaseweazle {
 
     head(head) {
         return this._command([Cmd.head, head]);
+    }
+
+    /**
+     * Whether `unit` is certainly a Gotek, so that it may be stepped where a real drive must not be. The head stays
+     * where it is, and every motor is left off.
+     * @param {number} unit
+     * @returns {Promise<boolean>}
+     */
+    async detectGotek(unit) {
+        await this._command([Cmd.detectGotek, unit]);
+        const [status, isGotek] = await this._readExactly(GotekResultBytes, DetectGotekTimeoutMs);
+        return status === Ack.okay && isGotek === 1;
     }
 
     /**

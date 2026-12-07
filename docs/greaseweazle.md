@@ -68,6 +68,15 @@ real disc is its own copy.
 All four are kept in the browser and can be given in the URL: `greaseweazleDrive=1`, `greaseweazleTracks=40`,
 `greaseweazleReadAhead=true`, `greaseweazleVerifyWrites=true`.
 
+## A Gotek and its image selector
+
+A Gotek running FlashFloppy can have its image changed from the emulated machine, by an image selector such as Richard
+Broadhurst's (Tricky's) menu. Put the Gotek's disc in as any other and start the menu with Shift-Break; the disc can
+stay write protected. It needs Greaseweazle Logical 2.06 or later, which can tell a Gotek from a real drive: jsbeeb asks
+before the head goes where only a Gotek's can. Tricky's menu works on a Master and on a Model B with DFS 0.9, but not on a
+Model B with DFS 1.2 or the 1770 DFS; [greaseweazle-direct-access.md](greaseweazle-direct-access.md) says why, and how
+it all works.
+
 ## How it works
 
 `GreaseweazleDisc` (in `src/greaseweazle-disc.js`) stands in for a disc image. jsbeeb's discs are pulse level: the
@@ -127,7 +136,7 @@ machine sees what the disc holds.
 
 On connecting, jsbeeb asks the firmware what it is with the start-up query the `gw` tools use (`CMD_GET_INFO` index 0).
 Greaseweazle Logical 2.05 and later puts a `GL` tag there, with its version and the features it has: logical mode,
-the preset commands, the FDC engine and Probe Drive. Firmware with no tag is stock or older than 2.05, so jsbeeb asks
+the preset commands, the FDC engine, Probe Drive and Detect Gotek. Firmware with no tag is stock or older than 2.05, so jsbeeb asks
 for the logical mode block (index 64) to find out which; with a tag it asks only if logical mode is among the
 features. That block says which encodings can be read and written; if the FDC engine is among the features, its own
 block (index 65) says which it can write. Presets and Probe Drive are shown but not used.
@@ -143,9 +152,6 @@ when the first one goes in and letting it go when the last comes out.
 - A whole-track write uses Acorn's gaps, so a track laid out otherwise (copy protection, a sector whose ID claims a size
   its data does not have) is rewritten in the standard layout, or not written at all if it has a CRC error.
 - Acorn formats only: 10 sectors of 256 bytes per FM track (DFS) and 16 per MFM track (ADFS L, M and S).
-- FlashFloppy's Direct Access, which Gotek image selectors (Richard Broadhurst's, for one) use to change the Gotek's
-  image from the BBC, does not work; [greaseweazle-direct-access.md](greaseweazle-direct-access.md) says what it would
-  take.
 - A saved state does not carry a real disc, which has no image to put in it: it names it, as the URL does, and
   restoring the state puts the same real disc back. A guest in a shared session is sent the name too, and without a
   Greaseweazle of its own is told it cannot load it.

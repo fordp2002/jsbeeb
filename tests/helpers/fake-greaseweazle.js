@@ -32,6 +32,11 @@ const DfsPreset = { number: 8, cylinders: 80, heads: 2, sectors: 10 };
 const PresetFlags = { anyHead: 2, deleted: 16, verify: 32 };
 const WriteSectorBytes = 8;
 const WriteResultBytes = 16;
+const GotekResultBytes = 20;
+const DirectAccessCylinder = 254;
+const DirectAccessSignature = "HxCFEDA\0";
+const DirectAccessSetBlock = 1;
+const DirectAccessSelectImage = 4;
 
 /**
  * A sector on the fake disc. `status` is what Read Track reports for it; 0 is a good sector. With `badReads`, a
@@ -81,11 +86,12 @@ export function adfsSectors(image) {
 export class FakeGreaseweazle {
     /**
      * @param {{protocol?: 0|1|2, minor?: number, features?: number, noDisc?: boolean, writeProtected?: boolean,
-     *     spoilsWrites?: boolean, wiring?: FakeDrive[]}} [options]
+     *     spoilsWrites?: boolean, wiring?: FakeDrive[], gotekImages?: object[][]}} [options]
      *     `protocol` is the logical-mode protocol the firmware speaks: 0 for stock firmware, 1 for the older fork
      *     (which the fake reports but does not run); `minor`, of protocol 2's firmware 2.x; `features`, the bits
      *     2.05 and later sends: 1 logical mode, 2 presets, 4 FDC; `spoilsWrites`, whether what is written reads back wrong; `wiring`, the drives on the cable, without which every unit
-     *     has a turning disc
+     *     has a turning disc; `gotekImages`, the images on the USB stick of a Gotek running FlashFloppy, the first
+     *     of which it starts with, each as insert() takes it: without them every drive is a real one
      */
     constructor({
         protocol = 2,
@@ -95,6 +101,7 @@ export class FakeGreaseweazle {
         writeProtected = false,
         spoilsWrites = false,
         wiring = null,
+        gotekImages = null,
     } = {}) {
         this.protocol = protocol;
         this.minor = minor;
@@ -118,6 +125,8 @@ export class FakeGreaseweazle {
         this.motors = new Set();
         this.opened = [];
         this.silent = false;
+        this.gotek = gotekImages && { images: gotekImages, slot: 0, block: 0, commands: 0 };
+        if (this.gotek) this.insert(0, gotekImages[0]);
         this._unplugged = false;
         this._controller = null;
         this._streams();
@@ -179,6 +188,47 @@ export class FakeGreaseweazle {
         }
     }
 
+    /** Every cylinder a Seek was sent for. */
+    get cylindersSought() {
+        return this.commands.filter((c) => c.cylinder !== undefined).map((c) => c.cylinder);
+    }
+
+    /** FlashFloppy's FM Direct Access track: its status, then four blocks of the USB stick, each full of its number. */
+    _directAccessSectors() {
+        const { slot, block, commands } = this.gotek;
+        const status = new Uint8Array(512);
+        status.set(new TextEncoder().encode(DirectAccessSignature));
+        status.set([commands], 24);
+        status.set([slot & 0xff, slot >> 8], 34);
+        return [status, ...[0, 1, 2, 3].map((i) => new Uint8Array(512).fill(block + i))].map((data, r) => ({
+            c: DirectAccessCylinder,
+            h: 0,
+            r,
+            n: 2,
+            data,
+            encoding: "fm",
+        }));
+    }
+
+    _directAccessWrite(sectors) {
+        for (const { r, data } of sectors) {
+            if (r !== 0) throw new Error(`Block ${this.gotek.block + r - 1} of the USB stick was written`);
+            ++this.gotek.commands;
+            if (String.fromCharCode(...data.subarray(0, 8)) !== DirectAccessSignature) continue;
+            if (data[8] === DirectAccessSetBlock) this.gotek.block = data[9];
+            if (data[8] === DirectAccessSelectImage) this.gotek.slot = data[9];
+        }
+    }
+
+    /** Moves the head, which has a Gotek mount the image selected when it leaves Direct Access. */
+    _seekTo(cylinder) {
+        const isLeaving = this.gotek && this.cylinder >= DirectAccessCylinder && cylinder < DirectAccessCylinder;
+        this.cylinder = cylinder;
+        if (!isLeaving) return;
+        this._tracks.clear();
+        this.insert(this.unit, this.gotek.images[this.gotek.slot]);
+    }
+
     /** The Read Track commands received, as {encoding, unit, cylinder, head, flags, rateKbps, maxRevs}. */
     get trackReads() {
         return this.commands.filter((c) => c.trackRead).map((c) => c.trackRead);
@@ -235,7 +285,8 @@ export class FakeGreaseweazle {
             }
             case 2:
                 if (this.unit === null) return this._reply([cmd, Ack.noUnit]);
-                this.cylinder = args.length === 1 ? (args[0] << 24) >> 24 : ((args[0] | (args[1] << 8)) << 16) >> 16;
+                entry.cylinder = args.length === 1 ? (args[0] << 24) >> 24 : ((args[0] | (args[1] << 8)) << 16) >> 16;
+                this._seekTo(entry.cylinder);
                 return this._reply([cmd, Ack.okay]);
             case 3:
                 this.head = args[0];
@@ -308,6 +359,13 @@ export class FakeGreaseweazle {
                 };
                 return this._reply([cmd, Ack.okay]);
             }
+            case 80: {
+                if (!(this.features & 16)) return this._reply([cmd, Ack.badCommand]);
+                this.motors.clear();
+                const result = new Uint8Array(GotekResultBytes);
+                result[1] = this.gotek ? 1 : 0;
+                return this._reply([cmd, Ack.okay, ...result]);
+            }
             case 83: {
                 if (!this.hasFdc || args.length !== 9) return this._reply([cmd, Ack.badCommand]);
                 const [presetLow, presetHigh, c, head, first, count, flags] = args;
@@ -377,11 +435,13 @@ export class FakeGreaseweazle {
             const data = Uint8Array.from(received.slice(dataStart + i * size, dataStart + (i + 1) * size));
             write.sectors.push({ c, h, r, n, data, encoding: write.encoding, ...(flags & 1 ? { status: 5 } : {}) });
         }
-        // Writing a track lays down everything on it afresh.
-        this._tracks.set(
-            `${write.unit}:${write.cylinder}:${write.head}`,
-            write.sectors.map((sector) => ({ ...sector, data: this._asStored(sector.data) })),
-        );
+        // Writing a track lays down everything on it afresh, but FlashFloppy takes a Direct Access one by the sector.
+        if (this.gotek && write.cylinder === DirectAccessCylinder) this._directAccessWrite(write.sectors);
+        else
+            this._tracks.set(
+                `${write.unit}:${write.cylinder}:${write.head}`,
+                write.sectors.map((sector) => ({ ...sector, data: this._asStored(sector.data) })),
+            );
         const result = new Uint8Array(WriteResultBytes);
         const view = new DataView(result.buffer);
         result[0] = Ack.okay;
@@ -394,9 +454,10 @@ export class FakeGreaseweazle {
 
     _trackReply(encoding, encodingValue, first, nr, n) {
         const size = 128 << n;
-        const onTrack = (this._tracks.get(`${this.unit}:${this.cylinder}:${this.head}`) ?? []).filter(
-            (s) => (s.encoding ?? "fm") === encoding,
-        );
+        const isDirectAccess = this.gotek && this.cylinder === DirectAccessCylinder;
+        const onTrack = (
+            isDirectAccess ? this._directAccessSectors() : this.sectorsOn(this.unit, this.cylinder, this.head)
+        ).filter((s) => (s.encoding ?? "fm") === encoding);
         const entries = [];
         const data = [];
         let good = 0;

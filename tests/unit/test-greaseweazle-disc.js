@@ -3,6 +3,7 @@ import { afterEach, describe, it, expect } from "vitest";
 
 import { Scheduler } from "../../src/scheduler.js";
 import { WdFdc, WdFdcVariant } from "../../src/wd-fdc.js";
+import { Disc } from "../../src/disc.js";
 import { DiscDrive } from "../../src/disc-drive.js";
 import { fake6502 } from "../../src/fake6502.js";
 import { Greaseweazle, ReadFlags, SectorStatus } from "../../src/greaseweazle.js";
@@ -644,5 +645,100 @@ describe("GreaseweazleDisc", () => {
                 ]);
             });
         });
+    });
+});
+
+describe("FlashFloppy's Direct Access tracks", () => {
+    const WithDetectGotek = 0b10011;
+    const DirectAccessTrack = 254;
+    const otherImage = DfsImage.map((byte) => byte ^ 0xff);
+    const gotek = () =>
+        new FakeGreaseweazle({
+            minor: 6,
+            features: WithDetectGotek,
+            gotekImages: [dfsSectors(DfsImage), dfsSectors(otherImage)],
+        });
+    const command = (...bytes) => {
+        const sector = new Uint8Array(512);
+        sector.set([...new TextEncoder().encode("HxCFEDA\0"), ...bytes]);
+        return sector;
+    };
+    const selectImage = (slot) => command(4, slot);
+    const setBlock = (block) => command(1, block);
+    const onDirectAccess = { control: ControlFmDrive0, track: DirectAccessTrack };
+
+    it("lets a program change a Gotek's image, though the disc is write protected", async () => {
+        const fake = gotek();
+        const machine = await setup({ fake, sectors: [] });
+        const track0 = { control: ControlFmDrive0, track: 0, sector: 3 };
+        expect((await readSector(machine, track0)).bytes).toEqual(dfsSector(0, 3));
+
+        const status = await readSector(machine, { ...onDirectAccess, sector: 0 });
+        expect(String.fromCharCode(...status.bytes.slice(0, 7))).toBe("HxCFEDA");
+        const sent = await writeSector(machine, { ...onDirectAccess, sector: 0, data: selectImage(1) });
+        expect(sent.status & StatusWriteProtect).toBe(0);
+        expect((await readSector(machine, { ...onDirectAccess, sector: 0 })).bytes[34]).toBe(1);
+
+        expect((await readSector(machine, track0)).bytes).toEqual(dfsSector(0, 3).map((byte) => byte ^ 0xff));
+        const refused = await writeSector(machine, { ...track0, data: new Uint8Array(SectorBytes) });
+        expect(refused.status & StatusWriteProtect).toBe(StatusWriteProtect);
+        expect(machine.state.problems).toEqual([]);
+        expect(machine.disc.tracksUsed).toBe(1);
+    });
+
+    it("reads the blocks a command asks for, though they come round in the same revolution", async () => {
+        const machine = await setup({ fake: gotek(), sectors: [] });
+        for (const block of [40, 80]) {
+            await writeSector(machine, { ...onDirectAccess, sector: 0, data: setBlock(block) });
+            const { bytes } = await readSector(machine, { ...onDirectAccess, sector: 2 });
+            expect(bytes).toEqual(new Array(512).fill(block + 1));
+        }
+    });
+
+    it("never writes to the Gotek's USB stick", async () => {
+        const fake = gotek();
+        const machine = await setup({ fake, sectors: [], writeable: true });
+        await writeSector(machine, { ...onDirectAccess, sector: 1, data: new Uint8Array(512) });
+        await waitForMotorToStop(machine);
+        await machine.disc.settled();
+        expect(fake.trackWrites).toEqual([]);
+        expect(machine.state.problems.join()).toContain("USB stick");
+    });
+
+    it("takes the Gotek's head off them when the Greaseweazle is let go", async () => {
+        const fake = gotek();
+        const machine = await setup({ fake, sectors: [] });
+        await readSector(machine, { ...onDirectAccess, sector: 0 });
+        expect(fake.cylinder).toBe(DirectAccessTrack);
+        await machine.disc.unit.stop();
+        expect(fake.cylinder).toBe(0);
+    });
+
+    it.each([
+        { drive: "a real drive", features: WithDetectGotek, asked: 1, problems: 1 },
+        { drive: "any drive, by firmware without Detect Gotek", features: 0b00011, asked: 0, problems: 0 },
+    ])("never steps $drive past its last track", async ({ features, asked, problems }) => {
+        const fake = new FakeGreaseweazle({ minor: 6, features });
+        const machine = await setup({ fake });
+        for (let i = 0; i < 2; ++i) {
+            const { status } = await readSector(machine, { ...onDirectAccess, sector: 0 });
+            expect(status & StatusRecordNotFound).toBe(StatusRecordNotFound);
+            await writeSector(machine, { ...onDirectAccess, sector: 0, data: selectImage(1) });
+        }
+        await waitForMotorToStop(machine);
+        await machine.disc.settled();
+        expect(Math.max(0, ...fake.cylindersSought)).toBeLessThan(80);
+        expect(fake.commands.filter(({ cmd }) => cmd === 80)).toHaveLength(asked);
+        expect(machine.state.problems).toHaveLength(problems);
+        expect((await readSector(machine, { control: ControlFmDrive0, track: 0, sector: 3 })).bytes).toEqual(
+            dfsSector(0, 3),
+        );
+    });
+
+    it("brings the head back within an image's tracks when one replaces the real disc", async () => {
+        const machine = await setup({ fake: gotek(), sectors: [] });
+        await readSector(machine, { ...onDirectAccess, sector: 0 });
+        machine.drives[0].setDisc(Disc.createBlank());
+        expect(machine.drives[0].track).toBe(83);
     });
 });

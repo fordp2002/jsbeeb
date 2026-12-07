@@ -168,7 +168,7 @@ export class DiscDrive extends EventTarget {
 
         if (this._headPosition === this.trackLength) {
             this._headPosition = 0;
-            this._checkTrackNeedsWrite();
+            this.flushWrites();
         }
         const speed = this.speed;
         if (this._spinning || speed > LeastSpeed) this._timer.reschedule(Math.round((nextTicks - thisTicks) / speed));
@@ -250,7 +250,7 @@ export class DiscDrive extends EventTarget {
 
     stopSpinning() {
         if (this._spinning) {
-            this._checkTrackNeedsWrite();
+            this.flushWrites();
             this._noteSpeed();
             this._spinning = false;
             this.dispatchEvent(new Event("stopSpinning"));
@@ -259,7 +259,7 @@ export class DiscDrive extends EventTarget {
 
     selectSide(isSideUpper) {
         if (isSideUpper === this._isSideUpper) return;
-        this._checkTrackNeedsWrite();
+        this.flushWrites();
         const fraction = this.positionFraction;
         this._isSideUpper = isSideUpper;
         this.positionFraction = fraction;
@@ -272,6 +272,7 @@ export class DiscDrive extends EventTarget {
         // Discs differ in track length, so the head keeps its angle round the disc.
         const fraction = this.positionFraction;
         this._disc = disc;
+        this._track = Math.min(this._track, this._lastTrack);
         this.positionFraction = fraction;
     }
 
@@ -291,6 +292,10 @@ export class DiscDrive extends EventTarget {
         return (this._track / this._tracksPerStep) | 0;
     }
 
+    get _lastTrack() {
+        return (this.disc?.numTracks ?? IbmDiscFormat.tracksPerDisc) - this._tracksPerStep;
+    }
+
     get indexPulse() {
         // With no disc loaded the drive asserts the index all the time.
         if (!this.disc) return true;
@@ -301,7 +306,7 @@ export class DiscDrive extends EventTarget {
     writePulses(pulses) {
         if (!this.disc) return;
         // All drives seen have a write-protect failsafe on the drive itself.
-        if (this.disc.writeProtected) return;
+        if (this.writeProtect) return;
         if (this._in32usMode) {
             if (pulses & 0xffff0000) throw new Error(`Unable to write 32us pulses for ${pulses}`);
             const existingPulses = this.disc.readPulses(this._isSideUpper, this.track, this.headPosition);
@@ -312,7 +317,7 @@ export class DiscDrive extends EventTarget {
     }
 
     get writeProtect() {
-        return this.disc ? this.disc.writeProtected : false;
+        return this.disc ? this.disc.isWriteProtectedAt(this._track) : false;
     }
 
     set32usMode(isDoubleDensity) {
@@ -342,8 +347,7 @@ export class DiscDrive extends EventTarget {
     notifySeekAmount(delta, stepMs) {
         // The noise counts the steps the head takes: none past either end of the surface,
         // whatever the controller asked for, and a last one onto the edge though it falls short.
-        const lastTrack = IbmDiscFormat.tracksPerDisc - this._tracksPerStep;
-        const target = Math.min(lastTrack, Math.max(0, this._track + delta * this._tracksPerStep));
+        const target = Math.min(this._lastTrack, Math.max(0, this._track + delta * this._tracksPerStep));
         const steps = Math.sign(delta) * Math.ceil(Math.abs(target - this._track) / this._tracksPerStep);
         this._seekSteps = steps ? 0 : null;
         if (!steps) return;
@@ -362,8 +366,8 @@ export class DiscDrive extends EventTarget {
      * @param {Number} track
      */
     _selectTrack(track) {
-        this._checkTrackNeedsWrite();
-        const lastTrack = IbmDiscFormat.tracksPerDisc - this._tracksPerStep;
+        this.flushWrites();
+        const lastTrack = this._lastTrack;
         const isAgainstStop = track < 0 || track > lastTrack;
         if (isAgainstStop) track = track < 0 ? 0 : lastTrack;
         const fraction = this.positionFraction;
@@ -372,7 +376,8 @@ export class DiscDrive extends EventTarget {
         if (isAgainstStop) this.dispatchEvent(new Event("headStop"));
     }
 
-    _checkTrackNeedsWrite() {
+    /** Has the disc take what the controller has written on the track under the head. */
+    flushWrites() {
         if (!this.disc) return;
         const written = this.disc.flushWrites();
         // It may have gone where the disc came from, which a replay from before it cannot take back.
@@ -399,12 +404,12 @@ export class DiscDrive extends EventTarget {
 
     restoreState(state) {
         this._seekSteps = null;
-        this._track = state.track;
+        this._tracksPerStep = state.is40Track ? 2 : 1;
+        this._track = Math.min(state.track, this._lastTrack);
         this._isSideUpper = state.isSideUpper;
         this._headPosition = state.headPosition;
         this._pulsePosition = state.pulsePosition;
         this._in32usMode = state.in32usMode;
-        this._tracksPerStep = state.is40Track ? 2 : 1;
 
         const wasSpinning = this._spinning;
         this._spinning = state.spinning;

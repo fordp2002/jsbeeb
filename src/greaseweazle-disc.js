@@ -29,6 +29,24 @@ const WriteLayouts = Object.freeze({
     mfm: { gap4a: 60, gap2: 22, gap3: 57 },
 });
 
+// FlashFloppy's Direct Access tracks, through which a program changes a Gotek's image. Sector 0 gives the Gotek's
+// status and takes its commands; the others are blocks of its USB stick, from an address a command sets. They are far
+// past the end of a real drive, whose head must never be sent there.
+const DirectAccess = Object.freeze({
+    254: { encoding: "fm", sectors: 5, gaps: { gap4a: 16, gap2: 11, gap3: 16 } },
+    255: { encoding: "mfm", sectors: 9, gaps: { gap4a: 80, gap2: 22, gap3: 54 } },
+});
+const DirectAccessTracks = Object.keys(DirectAccess).map(Number);
+const FirstDirectAccessTrack = DirectAccessTracks[0];
+const TracksToDirectAccess = DirectAccessTracks.at(-1) + 1;
+const DirectAccessSizeCode = 2;
+const DirectAccessCommandSector = 0;
+// A Gotek has no index while it mounts an image, as it does on leaving Direct Access.
+const MountMs = 6000;
+
+const isDirectAccess = (track) => track >= FirstDirectAccessTrack;
+const trackKey = (isSideUpper, track) => (isSideUpper ? TracksToDirectAccess : 0) + track;
+
 // Cylinder, head, sector, size and CRC.
 const IdBytes = 6;
 
@@ -197,6 +215,8 @@ export class GreaseweazleUnit {
         this._busType = null;
         /** @type {Map<number, ReturnType<typeof setTimeout>|null>} */
         this._motorsOn = new Map();
+        /** @type {Set<string>} Goteks whose heads are on a Direct Access track */
+        this._inDirectAccess = new Set();
     }
 
     /**
@@ -250,6 +270,40 @@ export class GreaseweazleUnit {
         return this._onTrack(drive, cylinder, head, async () => {
             for (const run of consecutiveRuns(sectors)) await this.greaseweazle.writeSectors(run, { head, verify });
         });
+    }
+
+    /**
+     * Reads a Gotek's Direct Access track afresh.
+     * @param {string} drive one of GreaseweazleDrives
+     * @param {number} cylinder
+     * @returns {Promise<import("./greaseweazle.js").TrackResult|null>} null if the drive may be a real one, which is
+     *     then not stepped
+     */
+    readDirectAccess(drive, cylinder) {
+        const { encoding, sectors } = DirectAccess[cylinder];
+        return this._onDirectAccess(drive, cylinder, () =>
+            this.greaseweazle.readTrack(encoding, {
+                sectors,
+                sizeCode: DirectAccessSizeCode,
+                flags: ReadFlags.anyCylinder | ReadFlags.anyHead | ReadFlags.noCache,
+                maxRevs: RetryRevolutions,
+            }),
+        );
+    }
+
+    /**
+     * Sends a Gotek a Direct Access command. FlashFloppy takes a track with one sector on it as a write of that sector,
+     * and leaves the USB stick's blocks alone.
+     * @param {string} drive one of GreaseweazleDrives
+     * @param {number} cylinder
+     * @param {import("./greaseweazle.js").SectorToWrite} sector
+     */
+    sendDirectAccessCommand(drive, cylinder, sector) {
+        if (sector.r !== DirectAccessCommandSector) throw new Error(`Sector ${sector.r} is not for commands`);
+        const { encoding, gaps } = DirectAccess[cylinder];
+        return this._onDirectAccess(drive, cylinder, () =>
+            this.greaseweazle.writeTrack(encoding, { sectors: [sector], ...gaps }),
+        );
     }
 
     async _verify(encoding, sectors) {
@@ -324,19 +378,59 @@ export class GreaseweazleUnit {
      * @returns {Promise<T>}
      */
     _onTrack(drive, cylinder, head, job) {
-        const { busType, unit } = driveSelection(drive);
-        const gw = this.greaseweazle;
-        return gw.run(async () => {
-            await this._useBus(busType);
-            // The firmware's watchdog deselects and stops the motors once it has been sent nothing for a while,
-            // so neither is assumed to still be as it was left; a motor already on is not waited for again.
-            await gw.select(unit);
-            await gw.motor(unit, true);
-            this._keepMotorOn(unit, drive);
-            await gw.seek(cylinder);
-            await gw.head(head);
+        return this.greaseweazle.run(async () => {
+            await this._moveTo(drive, cylinder, head);
+            if (this._inDirectAccess.delete(drive)) await this._untilMounted();
             return job();
         });
+    }
+
+    /**
+     * As _onTrack, on a Direct Access track. This is the only way past the end of a real drive, so it first makes sure
+     * the drive is a Gotek, each time the head is to leave the disc.
+     * @template T
+     * @param {function(): Promise<T>} job
+     * @returns {Promise<T|null>} null if the drive may be a real one
+     */
+    _onDirectAccess(drive, cylinder, job) {
+        const { busType, unit } = driveSelection(drive);
+        return this.greaseweazle.run(async () => {
+            if (!this._inDirectAccess.has(drive)) {
+                await this._useBus(busType);
+                await this.greaseweazle.select(unit);
+                if (!(await this.greaseweazle.detectGotek(unit))) return null;
+                this._inDirectAccess.add(drive);
+            }
+            await this._moveTo(drive, cylinder, 0);
+            return job();
+        });
+    }
+
+    async _moveTo(drive, cylinder, head) {
+        const { busType, unit } = driveSelection(drive);
+        const gw = this.greaseweazle;
+        await this._useBus(busType);
+        // The firmware's watchdog deselects and stops the motors once it has been sent nothing for a while,
+        // so neither is assumed to still be as it was left; a motor already on is not waited for again.
+        await gw.select(unit);
+        await gw.motor(unit, true);
+        this._keepMotorOn(unit, drive);
+        await gw.seek(cylinder);
+        await gw.head(head);
+    }
+
+    async _untilMounted() {
+        const deadline = Date.now() + MountMs;
+        while ((await this.greaseweazle.indexPulses(ProbeMs)) === 0 && Date.now() < deadline);
+    }
+
+    /** Has a Gotek go back to its image, as a head left on a Direct Access track would keep it from. */
+    async _leaveDirectAccess(drive) {
+        const { busType, unit } = driveSelection(drive);
+        await this._useBus(busType);
+        await this.greaseweazle.select(unit);
+        await this.greaseweazle.seek(0);
+        this._inDirectAccess.delete(drive);
     }
 
     _keepMotorOn(unit, drive) {
@@ -363,6 +457,7 @@ export class GreaseweazleUnit {
         this._motorsOn.clear();
         await this.greaseweazle
             .run(async () => {
+                for (const drive of this._inDirectAccess) await this._leaveDirectAccess(drive);
                 for (const unit of units) await this.greaseweazle.motor(unit, false);
                 await this.greaseweazle.deselect();
             })
@@ -406,9 +501,14 @@ export class GreaseweazleDisc extends Disc {
         this.verifyWrites = verifyWrites;
         this._hold = hold;
         this._onProblem = onProblem;
-        this._loaded = new Uint8Array(IbmDiscFormat.tracksPerDisc * 2);
+        // Whether the drive can be asked if it is a Gotek, and has not said no.
+        this._mayBeGotek = unit.greaseweazle.canDetectGotek;
+        if (this._mayBeGotek) for (const side of [this.lowerSide, this.upperSide]) side.extendTo(TracksToDirectAccess);
+        /** Whether the Gotek may have changed its image since a track of the disc was last read. */
+        this._hasUsedDirectAccess = false;
+        this._loaded = new Uint8Array(TracksToDirectAccess * 2);
         /** @type {Uint32Array} pulses the controller has written on each track, so a read arriving after them is dropped */
-        this._pulsesWritten = new Uint32Array(IbmDiscFormat.tracksPerDisc * 2);
+        this._pulsesWritten = new Uint32Array(TracksToDirectAccess * 2);
         /** @type {Map<number, SectorsWritten|null>} for each track written and not yet sent; null if it was never read */
         this._sectorsWritten = new Map();
         /** @type {Set<number>} tracks to read again, once nothing on them is unsent, as a write to them failed */
@@ -469,8 +569,22 @@ export class GreaseweazleDisc extends Disc {
             ]);
     }
 
+    /** A Gotek has its Direct Access tracks, however many an image has. */
+    get numTracks() {
+        return this._mayBeGotek && !this.is40Track ? TracksToDirectAccess : super.numTracks;
+    }
+
+    /** FlashFloppy takes commands whether or not its image is write protected. */
+    isWriteProtectedAt(track) {
+        return isDirectAccess(track) && this._mayBeGotek ? false : this.writeProtected;
+    }
+
+    setTrackUsed(isSideUpper, track) {
+        if (!isDirectAccess(track)) super.setTrackUsed(isSideUpper, track);
+    }
+
     writePulses(isSideUpper, track, position, pulses) {
-        const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        const key = trackKey(isSideUpper, track);
         ++this._pulsesWritten[key];
         if (!this._sectorsWritten.has(key)) {
             const isAsOnDisc = this._loaded[key] !== Unloaded;
@@ -484,11 +598,18 @@ export class GreaseweazleDisc extends Disc {
         const unsent = this._unsent;
         if (unsent && (unsent.track !== track || unsent.isSideUpper !== isSideUpper)) this._sendUnsent();
         if (this.discDrive.isControllerReading) {
+            // What a command changes can come round before the index does.
+            if (isDirectAccess(track) && this.isDirty) this.discDrive.flushWrites();
             const wanted = this.discDrive.isDoubleDensity ? LoadedMfm : LoadedFm;
             this._fetch(isSideUpper, track, wanted, true);
             if (this.readAhead) this._followFile(isSideUpper, track, this.discDrive.sectorSought, wanted);
         }
         return super.readPulses(isSideUpper, track, position);
+    }
+
+    /** Whether the real drive has `track`, as far as is known. */
+    _isInReach(track) {
+        return isDirectAccess(track) ? this._mayBeGotek : this._cylinder(track) < this.physicalTracks;
     }
 
     _cylinder(track) {
@@ -534,8 +655,17 @@ export class GreaseweazleDisc extends Disc {
      * @returns {Promise<void>|null} the track's read, or null if there is none to wait for
      */
     _fetch(isSideUpper, track, wanted, isNeeded) {
-        if (this._failed || this._cylinder(track) >= this.physicalTracks) return null;
-        const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        if (this._failed || !this._isInReach(track)) return null;
+        if (isDirectAccess(track)) {
+            wanted = DirectAccess[track].encoding === "mfm" ? LoadedMfm : LoadedFm;
+            // Reading ahead would take the head off the Direct Access track.
+            this._plan = null;
+            this._hasUsedDirectAccess = true;
+        } else if (this._hasUsedDirectAccess) {
+            this._hasUsedDirectAccess = false;
+            this.forgetTracks();
+        }
+        const key = trackKey(isSideUpper, track);
         if (this._stale.has(key) && !this._sectorsWritten.has(key)) {
             this._stale.delete(key);
             this._loaded[key] = Unloaded;
@@ -575,9 +705,19 @@ export class GreaseweazleDisc extends Disc {
             return;
         }
         const cylinder = this._cylinder(track);
-        const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        const key = trackKey(isSideUpper, track);
         const written = this._pulsesWritten[key];
-        const result = await this.unit.readTrack(this.drive, cylinder, isSideUpper ? 1 : 0, encoding);
+        const result = isDirectAccess(track)
+            ? await this.unit.readDirectAccess(this.drive, cylinder)
+            : await this.unit.readTrack(this.drive, cylinder, isSideUpper ? 1 : 0, encoding);
+        if (!result) {
+            this._mayBeGotek = false;
+            this._onProblem(
+                `The program tried to change a Gotek's image, which needs track ${track}. This drive is not certainly ` +
+                    `a Gotek, so its head was not moved`,
+            );
+            return;
+        }
         if (this._pulsesWritten[key] !== written) return;
         if (cylinder === 0 && encoding === "fm") this._catalogues[isSideUpper ? 1 : 0] = cataloguedFiles(result);
         const sectors = sectorsFromTrackResult(result);
@@ -586,7 +726,7 @@ export class GreaseweazleDisc extends Disc {
             return;
         }
         const isMfm = encoding === "mfm";
-        const laidOut = isMfm ? sectors : inDfsOrder(sectors, cylinder);
+        const laidOut = isMfm || isDirectAccess(track) ? sectors : inDfsOrder(sectors, cylinder);
         buildFormattedTrack(this.buildTrack(isSideUpper, track), isMfm, laidOut);
     }
 
@@ -599,10 +739,9 @@ export class GreaseweazleDisc extends Disc {
         const unsent = this._unsent;
         if (unsent && (unsent.track !== track || unsent.isSideUpper !== isSideUpper)) this._sendUnsent();
         // What the controller wrote, not what the real disc still holds, is what a read of the track must find.
-        this._loaded[(isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track] = this.discDrive.isDoubleDensity
-            ? LoadedMfm
-            : LoadedFm;
+        this._loaded[trackKey(isSideUpper, track)] = this.discDrive.isDoubleDensity ? LoadedMfm : LoadedFm;
         this._unsent = { isSideUpper, track };
+        if (isDirectAccess(track)) this._sendUnsent();
     }
 
     _sendUnsent() {
@@ -618,12 +757,12 @@ export class GreaseweazleDisc extends Disc {
      */
     _write(isSideUpper, track, trackObj) {
         const cylinder = this._cylinder(track);
-        const key = (isSideUpper ? IbmDiscFormat.tracksPerDisc : 0) + track;
+        const key = trackKey(isSideUpper, track);
         const sectorsWritten = this._sectorsWritten.get(key);
         this._sectorsWritten.delete(key);
         // The emulated drive erases the 96 tpi track beside one a 40 track drive writes, which it does not have.
         const isBetweenTracks = this.is40Track && track % 2 === 1;
-        if (this._failed || isBetweenTracks || cylinder >= this.physicalTracks) return;
+        if (this._failed || isBetweenTracks || !this._isInReach(track)) return;
         const notWritten = (why) => {
             this._stale.add(key);
             this._onProblem(`Track ${track} was not written to the real disc: ${why}`);
@@ -635,7 +774,13 @@ export class GreaseweazleDisc extends Disc {
             const found = trackObj.findSectors();
             const written = sectorsWritten?.among(found);
             const some = written?.length ? sectorsToWrite(written) : null;
-            if (some && unit.greaseweazle.canWriteSectors(some.encoding, some.sectors)) {
+            if (isDirectAccess(track)) {
+                for (const side of [false, true])
+                    for (const other of DirectAccessTracks) this._loaded[trackKey(side, other)] = Unloaded;
+                if (some?.sectors.length !== 1 || some.sectors[0].r !== DirectAccessCommandSector)
+                    throw new Error("a program may not write to the Gotek's USB stick");
+                send = () => unit.sendDirectAccessCommand(drive, track, some.sectors[0]);
+            } else if (some && unit.greaseweazle.canWriteSectors(some.encoding, some.sectors)) {
                 send = () => unit.writeSectors(drive, cylinder, head, some.sectors, verifyWrites);
             } else {
                 const { encoding, sectors } = sectorsToWrite(found);

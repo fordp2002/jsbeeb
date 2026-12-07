@@ -587,7 +587,12 @@ class Track {
 class Side {
     constructor(upper, initialByte) {
         this.tracks = [];
-        for (let i = 0; i < IbmDiscFormat.tracksPerDisc; ++i) this.tracks[i] = new Track(upper, i, initialByte);
+        this._upper = upper;
+        this.extendTo(IbmDiscFormat.tracksPerDisc, initialByte);
+    }
+
+    extendTo(numTracks, initialByte = 0) {
+        for (let i = this.tracks.length; i < numTracks; ++i) this.tracks[i] = new Track(this._upper, i, initialByte);
     }
 }
 
@@ -1081,6 +1086,19 @@ export class Disc {
 
     get writeProtected() {
         return !this.isWriteable;
+    }
+
+    /**
+     * Whether the drive says the disc is write protected with its head on `_track`.
+     * @param {number} _track
+     */
+    isWriteProtectedAt(_track) {
+        return this.writeProtected;
+    }
+
+    /** How many tracks the head can reach on each side. */
+    get numTracks() {
+        return IbmDiscFormat.tracksPerDisc;
     }
 
     /**
