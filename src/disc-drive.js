@@ -21,7 +21,7 @@ const SpinUpMs = 150;
 const SpinDownMs = 500;
 const LeastSpeed = 0.02;
 const AtSpeed = 0.9999;
-const NoController = Object.freeze({ isReading: () => false, sectorSought: () => null });
+const NoController = Object.freeze({ isReading: () => false, sectorSought: () => null, trackToWrite: () => null });
 
 /**
  * Plays the spin and seek noises for a set of drives.
@@ -215,8 +215,8 @@ export class DiscDrive extends EventTarget {
 
     /**
      * @param {function(number, number): void} callback
-     * @param {{isReading: function(): boolean, sectorSought: function(): (number|null)}} [controller] what the
-     *     controller is doing on this drive
+     * @param {{isReading: function(): boolean, sectorSought: function(): (number|null),
+     *     trackToWrite: function(): (number|null)}} [controller] what the controller is doing on this drive
      */
     setPulsesCallback(callback, controller = NoController) {
         this._pulsesCallback = callback;
@@ -231,6 +231,14 @@ export class DiscDrive extends EventTarget {
     /** The sector a read or write sector command is after on this drive, or null. */
     get sectorSought() {
         return this._controller.sectorSought();
+    }
+
+    /**
+     * The track number in the IDs a write sector command is looking for on this drive, or null. Until it starts to
+     * write, it wants nothing of the disc but those.
+     */
+    get trackToWrite() {
+        return this._controller.trackToWrite();
     }
 
     get spinning() {

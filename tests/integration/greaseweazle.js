@@ -81,12 +81,16 @@ function adfsImage(name, fill) {
     return data;
 }
 
-/** Whether every sector on the first `tracks` tracks of the fake's disc is as jsbeeb's copy has it. */
-const matchesCopy = (fake, disc, tracks) =>
+/**
+ * Whether every sector on the first `tracks` tracks of the fake's disc is as jsbeeb's copy has it, but for the last
+ * `unread` of them, which jsbeeb neither read nor wrote.
+ */
+const matchesCopy = (fake, disc, tracks, unread = 0) =>
     [...Array(tracks).keys()].every((track) =>
         disc
             .getTrack(false, track)
             .findSectors()
+            .filter(({ sectorNumber }) => track < tracks - 1 || sectorNumber < 10 - unread)
             .every(({ sectorNumber, sectorData }) => {
                 const real = fake.sectorsOn(0, track, 0).find((s) => s.r === sectorNumber);
                 return real?.data.every((byte, i) => byte === sectorData[i]);
@@ -187,7 +191,10 @@ describe("reading a real disc through a Greaseweazle", function () {
 
     it("lets DFS 1.2 on the 8271 save a file with the FDC engine, writing only its sectors and the catalogue", async () => {
         const fake = new FakeGreaseweazle({ features: 0b111 });
-        fake.insert(0, dfsSectors(dfsImage("REAL", 10 * 40 + 3, 0x5a)));
+        const image = dfsImage("REAL", 10 * 40 + 3, 0x5a);
+        const notWritten = [18, 19];
+        for (const sector of notWritten) image.fill(sector, sector * SectorSize, (sector + 1) * SectorSize);
+        fake.insert(0, dfsSectors(image));
         const { testMachine, disc } = await machineReading("B-DFS1.2", fake, { writeable: true });
 
         await testMachine.type("*SAVE SAVED 8000+1000");
@@ -196,12 +203,15 @@ describe("reading a real disc through a Greaseweazle", function () {
         await disc.settled();
 
         expect(fake.trackWrites).toEqual([]);
+        expect(new Set(fake.trackReads.map((r) => r.cylinder))).toEqual(new Set([0]));
         expect(fake.sectorWrites.map(({ cylinder, first, count }) => [cylinder, first, count])).toEqual([
             [0, 0, 10],
             [1, 0, 8],
         ]);
         expect(textOf(fake.sectorsOn(0, 0, 0), 0)).toContain("SAVED");
-        expect(matchesCopy(fake, disc, 2)).toBe(true);
+        expect(matchesCopy(fake, disc, 2, notWritten.length)).toBe(true);
+        for (const sector of notWritten)
+            expect(new Set(fake.sectorsOn(0, 1, 0)[sector - 10].data)).toEqual(new Set([sector]));
     });
 
     it("lets ADFS on the 1770 save a file to it, with MFM Write Tracks", async () => {

@@ -526,6 +526,11 @@ export class WdFdc extends DiscController {
         return this._isReadingSectors && SectorCommands.has(this._command) ? this._sectorRegister : null;
     }
 
+    get _trackToWrite() {
+        const isToWrite = this._command === Command.writeSector || this._command === Command.writeSectorMulti;
+        return this._isReadingSectors && isToWrite ? this._trackRegister : null;
+    }
+
     _setState(state) {
         if (this.logStateChanges && state !== this._state)
             this._log({ kind: "state", from: this._state, to: state, ...this._loggedRegisters });

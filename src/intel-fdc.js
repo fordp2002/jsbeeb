@@ -1295,6 +1295,12 @@ export class IntelFdc extends DiscController {
         return this._regs[Registers.internalParam_2];
     }
 
+    get _trackToWrite() {
+        const command = this._internalCommand;
+        const isToWrite = command === Command.writeData || command === Command.writeDeletedData;
+        return this._isReadingSectors && isToWrite ? this._regs[Registers.internalParam_1] : null;
+    }
+
     _setState(state) {
         if (this._state !== state && this.logStateChanges) this._log({ kind: "state", from: this._state, to: state });
         this._state = state;

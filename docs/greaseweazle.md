@@ -107,6 +107,15 @@ track the machine then needs is read after the write. The last track is sent whe
 may still be writing for a moment after the emulated drive light goes out; the page asks before it is closed while a
 write is still to go.
 
+With the FDC engine, a DFS track the machine only writes is not read first. The BBC's controller needs nothing of such
+a track but its sector IDs, and those are known once track 0 has been read: a catalogue on a track of ten good sectors
+says how many tracks the DFS formatted. The machine writes one track while the real drive writes the one before, so a
+save takes about as long as on the BBC itself (16K in 5.2 seconds on a Gotek, 4.2 of them the BBC's own, where reading
+each track first took 8.5). The sectors not written have bad CRCs on jsbeeb's copy, so they are never sent to the real
+disc, and the track is read, after what was written to it has been sent, if the machine then reads it. A track that
+turns out not to be as the catalogue says is reported by jsbeeb, not by the BBC, which has moved on; nothing is written
+there, as each sector is written only once its ID has been found, and from then on every track is read first.
+
 There are two ways to send a track:
 
 - **Only the sectors written**, with Write Sectors FDC, which finds each by its ID and replaces its data, as the BBC's

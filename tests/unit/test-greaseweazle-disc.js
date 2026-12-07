@@ -51,13 +51,13 @@ function dfsSector(track, sector) {
 }
 
 /** A copy of `image` whose DFS catalogue lists files that each start at sector `first` and take `sectors`. */
-function withCatalogue(image, files) {
+function withCatalogue(image, files, sectorsOnSide = DfsSectors) {
     const copy = image.slice();
     const entries = copy.subarray(SectorBytes, 2 * SectorBytes);
     entries.fill(0);
     entries[5] = files.length * 8;
-    entries[6] = (DfsSectors >> 8) & 3;
-    entries[7] = DfsSectors & 0xff;
+    entries[6] = (sectorsOnSide >> 8) & 3;
+    entries[7] = sectorsOnSide & 0xff;
     files.forEach(({ first, sectors }, i) => {
         const entry = entries.subarray((i + 1) * 8, (i + 2) * 8);
         const length = sectors * SectorBytes;
@@ -631,6 +631,101 @@ describe("GreaseweazleDisc", () => {
                 expect(onDisc.find((s) => s.r === 2).data).toEqual(newData);
                 const { status } = await readSector(machine, { ...onTrack3, sector: 7 });
                 expect(status & StatusRecordNotFound).toBe(StatusRecordNotFound);
+            });
+
+            describe("on a disc whose DFS catalogue has been read", () => {
+                const image = withCatalogue(DfsImage, []);
+                const onTrack = (track) => ({ control: ControlFmDrive0, track });
+                const catalogued = async (options = {}) => {
+                    const machine = await setup({
+                        sectors: dfsSectors(image),
+                        writeable: true,
+                        fake: withFdc(),
+                        ...options,
+                    });
+                    await readSector(machine, { ...onTrack(0), sector: 1 });
+                    return machine;
+                };
+                const cylindersRead = ({ fake }) => fake.trackReads.map((r) => r.cylinder);
+
+                it("writes a file's tracks without reading them or holding the emulator", async () => {
+                    const machine = await catalogued();
+                    for (const track of [3, 4])
+                        for (let sector = 0; sector < 10; ++sector)
+                            await writeSector(machine, { ...onTrack(track), sector, data: newData });
+                    await waitForMotorToStop(machine);
+                    await machine.disc.settled();
+                    expect(cylindersRead(machine)).toEqual([0]);
+                    expect(machine.state.reasons).toEqual(["reading track 0 from the Greaseweazle"]);
+                    expect(machine.fake.sectorWrites.map(({ cylinder, c, count }) => [cylinder, c, count])).toEqual([
+                        [3, 3, 10],
+                        [4, 4, 10],
+                    ]);
+                    expect(machine.state.problems).toEqual([]);
+                });
+
+                it("reads such a track before the controller does, with what was written to it", async () => {
+                    const machine = await catalogued();
+                    await writeSector(machine, { ...onTrack(3), sector: 7, data: newData });
+                    const { bytes, status } = await readSector(machine, { ...onTrack(3), sector: 6 });
+                    expect(status & StatusCrcError).toBe(0);
+                    expect(bytes).toEqual(dfsSector(3, 6));
+                    expect((await readSector(machine, { ...onTrack(3), sector: 7 })).bytes).toEqual(
+                        Array.from(newData),
+                    );
+                    expect(cylindersRead(machine)).toEqual([0, 3]);
+                    expect(machine.fake.sectorWrites.map(({ first, count }) => [first, count])).toEqual([[7, 1]]);
+                });
+
+                it("never writes the sectors it did not read, though the track's IDs are written too", async () => {
+                    const machine = await catalogued();
+                    await writeSector(machine, { ...onTrack(3), sector: 7, data: newData });
+                    const { pulses2Us } = machine.disc.getTrack(false, 3);
+                    for (let position = 0; position < 100; ++position)
+                        machine.disc.writePulses(false, 3, position, pulses2Us[position]);
+                    machine.disc.flushWrites();
+                    await waitForMotorToStop(machine);
+                    await machine.disc.settled();
+                    expect(machine.fake.trackWrites).toEqual([]);
+                    expect(machine.fake.sectorWrites).toEqual([]);
+                    expect(machine.state.problems).toEqual([expect.stringContaining("Track 3 was not written")]);
+                });
+
+                it("says when a sector is not there after all, then reads each track first", async () => {
+                    const sectors = dfsSectors(image).filter(({ cylinder }) => cylinder !== 3);
+                    const machine = await catalogued({ sectors });
+                    await writeSector(machine, { ...onTrack(3), sector: 7, data: newData });
+                    await writeSector(machine, { ...onTrack(4), sector: 7, data: newData });
+                    await machine.disc.settled();
+                    expect(machine.state.problems).toEqual([expect.stringContaining("sector 7 was not found")]);
+                    await writeSector(machine, { ...onTrack(5), sector: 7, data: newData });
+                    expect(cylindersRead(machine)).toEqual([0, 5]);
+                    const { status } = await writeSector(machine, { ...onTrack(3), sector: 7, data: newData });
+                    expect(status & StatusRecordNotFound).toBe(StatusRecordNotFound);
+                });
+
+                it.each([
+                    { why: "the Greaseweazle has no FDC engine", options: { fake: new FakeGreaseweazle() }, track: 3 },
+                    {
+                        why: "the catalogue's disc has no such track",
+                        options: { sectors: dfsSectors(withCatalogue(DfsImage, [], 400)) },
+                        track: 40,
+                    },
+                ])("reads the track first if $why", async ({ options, track }) => {
+                    const machine = await catalogued(options);
+                    await writeSector(machine, { ...onTrack(track), sector: 7, data: newData });
+                    expect(cylindersRead(machine)).toEqual([0, track]);
+                });
+
+                it("reads the track first if the controller wants another's IDs, as on a disc stepped over twice", async () => {
+                    const machine = await catalogued();
+                    machine.fdc.write(DataRegister, 6);
+                    await runCommand(machine, SeekCommand);
+                    machine.fdc.write(TrackRegister, 3);
+                    machine.fdc.write(SectorRegister, 7);
+                    await runCommand(machine, WriteSectorCommand, [...newData]);
+                    expect(cylindersRead(machine)).toEqual([0, 6]);
+                });
             });
 
             it("does not fall back to the whole track when the disc has been changed for another", async () => {

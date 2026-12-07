@@ -3,7 +3,8 @@
 // drive the first time the controller reads it, as FM if the controller is in single density (the DFS) or
 // MFM if in double density (the ADFS), with the emulator held still until it arrives. A track the controller
 // writes is written back to the real disc once, when the head leaves it or the motor stops: only the sectors written
-// if the Greaseweazle has an FDC engine that can, or else the whole track.
+// if the Greaseweazle has an FDC engine that can, or else the whole track. With the engine, a DFS track the controller
+// only writes is not read first, so a save goes on while the real drive writes the track before.
 
 import { Disc, DiscConfig, PulsesPerWord, SsdTrackSkew, buildFormattedTrack } from "./disc.js";
 import { IbmDiscFormat } from "./disc-format.js";
@@ -46,6 +47,7 @@ const MountMs = 6000;
 
 const isDirectAccess = (track) => track >= FirstDirectAccessTrack;
 const trackKey = (isSideUpper, track) => (isSideUpper ? TracksToDirectAccess : 0) + track;
+const pendingKey = (key, wanted) => key * 4 + wanted;
 
 // Cylinder, head, sector, size and CRC.
 const IdBytes = 6;
@@ -53,6 +55,8 @@ const IdBytes = 6;
 const Unloaded = 0;
 const LoadedFm = 1;
 const LoadedMfm = 2;
+// Sector IDs as the DFS formats them, with no data read.
+const ExpectedFm = 3;
 
 /** The drive letters and numbers a Greaseweazle knows: A and B on a PC cable, 0 to 3 on a Shugart one. */
 export const GreaseweazleDrives = Object.freeze(["A", "B", "0", "1", "2", "3"]);
@@ -108,6 +112,9 @@ function inDfsOrder(sectors, cylinder) {
     return sectors.toSorted((a, b) => slot(a) - slot(b));
 }
 
+/** @param {Uint8Array} entries the catalogue's second sector */
+const dfsSectorsOnSide = (entries) => ((entries[6] & 3) << 8) | entries[7];
+
 /**
  * Where each file in a DFS catalogue lies, as the first and last sectors it takes, counting from track 0 sector 0.
  * @param {Uint8Array} entries the catalogue's second sector, which holds where each file is and how long
@@ -115,7 +122,7 @@ function inDfsOrder(sectors, cylinder) {
  */
 function dfsFileExtents(entries) {
     const files = entries[5] / CatalogueEntryBytes;
-    const sectorsOnSide = ((entries[6] & 3) << 8) | entries[7];
+    const sectorsOnSide = dfsSectorsOnSide(entries);
     const extents = [];
     for (let i = 1; i <= files; ++i) {
         const entry = entries.subarray(i * CatalogueEntryBytes, (i + 1) * CatalogueEntryBytes);
@@ -128,14 +135,46 @@ function dfsFileExtents(entries) {
 }
 
 /**
- * The files of the DFS catalogue on a track 0 just read, or null if it has none.
- * @param {import("./greaseweazle.js").TrackResult} result
+ * @typedef {{files: {first: number, last: number}[], cylinders: number, headId: number}} DfsCatalogue
+ *     `cylinders` is how many the DFS formatted, or 0 if track 0 is not as it formats one
  */
-function cataloguedFiles({ sectors }) {
-    const catalogue = [CatalogueNames, CatalogueEntries].map((r) =>
+
+/**
+ * The DFS catalogue on a track 0 just read, or null if it has none.
+ * @param {import("./greaseweazle.js").TrackResult} result
+ * @returns {DfsCatalogue|null}
+ */
+function dfsCatalogue({ sectors }) {
+    const [names, entries] = [CatalogueNames, CatalogueEntries].map((r) =>
         sectors.find((sector) => sector.r === r && sector.status === SectorStatus.ok),
     );
-    return catalogue.every(Boolean) ? dfsFileExtents(catalogue[CatalogueEntries].data) : null;
+    if (!names || !entries) return null;
+    const isAsFormatted = sectors.every(
+        ({ status, c, h, n }) => status === SectorStatus.ok && c === 0 && h === names.h && n === SectorSizeCode,
+    );
+    return {
+        files: dfsFileExtents(entries.data),
+        cylinders: isAsFormatted ? Math.floor(dfsSectorsOnSide(entries.data) / FmSectorsPerTrack) : 0,
+        headId: names.h,
+    };
+}
+
+/**
+ * The sectors of a DFS track not read. Their data has bad CRCs, so it cannot be taken for the disc's.
+ * @param {number} cylinder
+ * @param {number} headId
+ */
+function expectedDfsSectors(cylinder, headId) {
+    return Array.from({ length: FmSectorsPerTrack }, (_, sector) => ({
+        idMark: IbmDiscFormat.idMarkDataPattern,
+        dataMark: IbmDiscFormat.dataMarkDataPattern,
+        track: cylinder,
+        head: headId,
+        sector,
+        lengthCode: SectorSizeCode,
+        data: new Uint8Array(SectorBytes),
+        dataCrcGood: false,
+    }));
 }
 
 /**
@@ -528,7 +567,7 @@ export class GreaseweazleDisc extends Disc {
         /** @type {Map<number, {job: Promise<void>, release: (function(): void)|null}>} */
         this._pending = new Map();
         this._failed = false;
-        /** @type {({first: number, last: number}[]|null)[]} each side's DFS files, once its catalogue is read */
+        /** @type {(DfsCatalogue|null)[]} each side's, once its track 0 is read */
         this._catalogues = [null, null];
         /** @type {{isSideUpper: boolean, tracks: number[], wanted: number}|null} the tracks still to read ahead */
         this._plan = null;
@@ -613,7 +652,7 @@ export class GreaseweazleDisc extends Disc {
             // What a command changes can come round before the index does.
             if (isDirectAccess(track) && this.isDirty) this.discDrive.flushWrites();
             const wanted = this.discDrive.isDoubleDensity ? LoadedMfm : LoadedFm;
-            this._fetch(isSideUpper, track, wanted, true);
+            if (!this._isExpected(isSideUpper, track, wanted)) this._fetch(isSideUpper, track, wanted, true);
             if (this.readAhead) this._followFile(isSideUpper, track, this.discDrive.sectorSought, wanted);
         }
         return super.readPulses(isSideUpper, track, position);
@@ -628,6 +667,33 @@ export class GreaseweazleDisc extends Disc {
         return this.is40Track ? track / 2 : track;
     }
 
+    /**
+     * Whether the track can do without being read, as the controller is only to write sectors the DFS will have
+     * formatted on it: Write Sectors FDC finds each by its ID on the real disc, or says that it is not there.
+     */
+    _isExpected(isSideUpper, track, wanted) {
+        const cylinder = this._cylinder(track);
+        if (wanted !== LoadedFm || this.discDrive.trackToWrite !== cylinder) return false;
+        const key = trackKey(isSideUpper, track);
+        if (this._loaded[key] === ExpectedFm) return !this._stale.has(key);
+        const catalogue = this._catalogues[isSideUpper ? 1 : 0];
+        const canExpect =
+            this.unit.greaseweazle.hasFdcSectorWrites &&
+            this._loaded[key] === Unloaded &&
+            cylinder < (catalogue?.cylinders ?? 0) &&
+            this.isWriteable &&
+            !this._failed &&
+            !this._hasUsedDirectAccess &&
+            !this._sectorsWritten.has(key) &&
+            !this._pending.has(pendingKey(key, LoadedFm)) &&
+            this._isInReach(track);
+        if (!canExpect) return false;
+        const sectors = expectedDfsSectors(cylinder, catalogue.headId);
+        buildFormattedTrack(this.buildTrack(isSideUpper, track), false, inDfsOrder(sectors, cylinder));
+        this._loaded[key] = ExpectedFm;
+        return true;
+    }
+
     /** Plans to read ahead the rest of the catalogued file holding the sector the controller is after. */
     _followFile(isSideUpper, track, sector, wanted) {
         if (sector === null) return;
@@ -636,7 +702,7 @@ export class GreaseweazleDisc extends Disc {
         if (sought === this._lastSought) return;
         this._lastSought = sought;
         const onSide = cylinder * FmSectorsPerTrack + sector;
-        const file = this._catalogues[isSideUpper ? 1 : 0]?.find(
+        const file = this._catalogues[isSideUpper ? 1 : 0]?.files.find(
             ({ first, last }) => first <= onSide && onSide <= last,
         );
         if (!file) return;
@@ -683,9 +749,14 @@ export class GreaseweazleDisc extends Disc {
             this._loaded[key] = Unloaded;
         }
         if (this._loaded[key] === wanted) return null;
+        if (this._loaded[key] === ExpectedFm) {
+            if (!isNeeded) return null;
+            // What was written on it must reach the real disc before the rest is read from there.
+            this.discDrive.flushWrites();
+            this._sendUnsent();
+        }
         const reason = `reading track ${track} from the Greaseweazle`;
-        const pendingKey = key * 4 + wanted;
-        const pending = this._pending.get(pendingKey);
+        const pending = this._pending.get(pendingKey(key, wanted));
         if (pending) {
             if (isNeeded) pending.release ??= this._hold(reason);
             return pending.job;
@@ -702,10 +773,10 @@ export class GreaseweazleDisc extends Disc {
                 this._onProblem(e instanceof GreaseweazleError ? e.message : `${e}`);
             })
             .finally(() => {
-                this._pending.delete(pendingKey);
+                this._pending.delete(pendingKey(key, wanted));
                 entry.release?.();
             });
-        this._pending.set(pendingKey, entry);
+        this._pending.set(pendingKey(key, wanted), entry);
         return entry.job;
     }
 
@@ -731,7 +802,7 @@ export class GreaseweazleDisc extends Disc {
             return;
         }
         if (this._pulsesWritten[key] !== written) return;
-        if (cylinder === 0 && encoding === "fm") this._catalogues[isSideUpper ? 1 : 0] = cataloguedFiles(result);
+        if (cylinder === 0 && encoding === "fm") this._catalogues[isSideUpper ? 1 : 0] = dfsCatalogue(result);
         const sectors = sectorsFromTrackResult(result);
         if (sectors.length === 0) {
             this._blankTrack(isSideUpper, track);
@@ -751,7 +822,8 @@ export class GreaseweazleDisc extends Disc {
         const unsent = this._unsent;
         if (unsent && (unsent.track !== track || unsent.isSideUpper !== isSideUpper)) this._sendUnsent();
         // What the controller wrote, not what the real disc still holds, is what a read of the track must find.
-        this._loaded[trackKey(isSideUpper, track)] = this.discDrive.isDoubleDensity ? LoadedMfm : LoadedFm;
+        const key = trackKey(isSideUpper, track);
+        if (this._loaded[key] !== ExpectedFm) this._loaded[key] = this.discDrive.isDoubleDensity ? LoadedMfm : LoadedFm;
         this._unsent = { isSideUpper, track };
         if (isDirectAccess(track)) this._sendUnsent();
     }
@@ -777,6 +849,8 @@ export class GreaseweazleDisc extends Disc {
         if (this._failed || isBetweenTracks || !this._isInReach(track)) return;
         const notWritten = (why) => {
             this._stale.add(key);
+            // The disc may not be as its catalogue says.
+            for (const catalogue of this._catalogues) if (catalogue) catalogue.cylinders = 0;
             this._onProblem(`Track ${track} was not written to the real disc: ${why}`);
         };
         const head = isSideUpper ? 1 : 0;
