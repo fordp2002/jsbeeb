@@ -33,6 +33,8 @@ const PresetFlags = { anyHead: 2, deleted: 16, verify: 32 };
 const WriteSectorBytes = 8;
 const WriteResultBytes = 16;
 const GotekResultBytes = 20;
+// Select, step, settle and motor start, as the firmware starts with them.
+const FactoryDelays = [10, 10000, 15, 750];
 const DirectAccessCylinder = 254;
 const DirectAccessSignature = "HxCFEDA\0";
 const DirectAccessSetBlock = 1;
@@ -125,6 +127,7 @@ export class FakeGreaseweazle {
         this.motors = new Set();
         this.opened = [];
         this.silent = false;
+        this.delays = [...FactoryDelays];
         this.gotek = gotekImages && { images: gotekImages, slot: 0, block: 0, commands: 0 };
         if (this.gotek) this.insert(0, gotekImages[0]);
         this._unplugged = false;
@@ -286,10 +289,26 @@ export class FakeGreaseweazle {
             case 2:
                 if (this.unit === null) return this._reply([cmd, Ack.noUnit]);
                 entry.cylinder = args.length === 1 ? (args[0] << 24) >> 24 : ((args[0] | (args[1] << 8)) << 16) >> 16;
+                entry.stepUs = this.delays[1];
                 this._seekTo(entry.cylinder);
                 return this._reply([cmd, Ack.okay]);
             case 3:
                 this.head = args[0];
+                return this._reply([cmd, Ack.okay]);
+            case 4:
+                for (let i = 1; i < args.length; i += 2) this.delays[(i - 1) / 2] = args[i] | (args[i + 1] << 8);
+                return this._reply([cmd, Ack.okay]);
+            case 5:
+                return this._reply([
+                    cmd,
+                    Ack.okay,
+                    ...this.delays.flatMap((d) => [d & 0xff, d >> 8]).slice(0, args[1]),
+                ]);
+            case 16:
+                this.delays = [...FactoryDelays];
+                this.bus = null;
+                this.unit = null;
+                this.motors.clear();
                 return this._reply([cmd, Ack.okay]);
             case 6:
                 if (args[1]) this.motors.add(args[0]);

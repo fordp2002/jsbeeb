@@ -217,6 +217,8 @@ export class GreaseweazleUnit {
         this._motorsOn = new Map();
         /** @type {Set<string>} Goteks whose heads are on a Direct Access track */
         this._inDirectAccess = new Set();
+        /** When a motor started without waiting for it, which may turn a real drive too, is up to speed. */
+        this._motorReadyAt = 0;
     }
 
     /**
@@ -379,8 +381,12 @@ export class GreaseweazleUnit {
      */
     _onTrack(drive, cylinder, head, job) {
         return this.greaseweazle.run(async () => {
+            const isLeaving = this._inDirectAccess.has(drive);
+            if (isLeaving) await this._leaveDirectAccess(drive, cylinder);
             await this._moveTo(drive, cylinder, head);
-            if (this._inDirectAccess.delete(drive)) await this._untilMounted();
+            const motorWaitMs = this._motorReadyAt - Date.now();
+            if (motorWaitMs > 0) await new Promise((resolve) => setTimeout(resolve, motorWaitMs));
+            if (isLeaving) await this._untilMounted();
             return job();
         });
     }
@@ -396,10 +402,16 @@ export class GreaseweazleUnit {
         const { busType, unit } = driveSelection(drive);
         return this.greaseweazle.run(async () => {
             if (!this._inDirectAccess.has(drive)) {
+                const gw = this.greaseweazle;
                 await this._useBus(busType);
-                await this.greaseweazle.select(unit);
-                if (!(await this.greaseweazle.detectGotek(unit))) return null;
+                await gw.select(unit);
+                if (!(await gw.detectGotek(unit))) return null;
                 this._inDirectAccess.add(drive);
+                await gw.atGotekSpeed(async () => {
+                    await gw.motor(unit, true);
+                    this._motorReadyAt = Date.now() + gw.motorStartMs;
+                    await gw.seek(cylinder);
+                });
             }
             await this._moveTo(drive, cylinder, 0);
             return job();
@@ -425,11 +437,11 @@ export class GreaseweazleUnit {
     }
 
     /** Has a Gotek go back to its image, as a head left on a Direct Access track would keep it from. */
-    async _leaveDirectAccess(drive) {
+    async _leaveDirectAccess(drive, cylinder = 0) {
         const { busType, unit } = driveSelection(drive);
         await this._useBus(busType);
         await this.greaseweazle.select(unit);
-        await this.greaseweazle.seek(0);
+        await this.greaseweazle.atGotekSpeed(() => this.greaseweazle.seek(cylinder));
         this._inDirectAccess.delete(drive);
     }
 

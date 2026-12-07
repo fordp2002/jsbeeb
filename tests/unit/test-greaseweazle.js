@@ -34,6 +34,13 @@ describe("Greaseweazle", () => {
         expect(gw.canWrite("mfm")).toBe(true);
     });
 
+    it("puts back the drive timings another program left, which may be too fast for a real drive", async () => {
+        const fake = new FakeGreaseweazle();
+        fake.delays[1] = 1500;
+        await new Greaseweazle(fake).open();
+        expect(fake.delays[1]).toBe(10000);
+    });
+
     it.each([
         {
             firmware: "2.05",

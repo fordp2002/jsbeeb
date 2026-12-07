@@ -705,6 +705,31 @@ describe("FlashFloppy's Direct Access tracks", () => {
         expect(machine.state.problems.join()).toContain("USB stick");
     });
 
+    it("steps fast only on the way to them and back", async () => {
+        const fake = gotek();
+        const machine = await setup({ fake, sectors: [] });
+        for (const track of [5, DirectAccessTrack, 7, 8])
+            await readSector(machine, { control: ControlFmDrive0, track, sector: 0 });
+        const stepUs = new Map(
+            fake.commands.filter((c) => c.cylinder !== undefined).map((c) => [c.cylinder, c.stepUs]),
+        );
+        expect(stepUs.get(5)).toBe(10000);
+        expect(fake.commands.find((c) => c.cylinder === DirectAccessTrack).stepUs).toBe(1500);
+        expect(fake.commands.find((c) => c.cylinder === 7).stepUs).toBe(1500);
+        expect(stepUs.get(8)).toBe(10000);
+        expect(fake.delays).toEqual([10, 10000, 15, 750]);
+    });
+
+    it("puts the step speed back when a fast seek fails", async () => {
+        const fake = gotek();
+        const { disc } = await setup({ fake, sectors: [] });
+        const gw = disc.unit.greaseweazle;
+        await expect(gw.run(() => gw.atGotekSpeed(() => Promise.reject(new Error("no seek"))))).rejects.toThrow(
+            "no seek",
+        );
+        expect(fake.delays[1]).toBe(10000);
+    });
+
     it("takes the Gotek's head off them when the Greaseweazle is let go", async () => {
         const fake = gotek();
         const machine = await setup({ fake, sectors: [] });
@@ -728,6 +753,7 @@ describe("FlashFloppy's Direct Access tracks", () => {
         await waitForMotorToStop(machine);
         await machine.disc.settled();
         expect(Math.max(0, ...fake.cylindersSought)).toBeLessThan(80);
+        expect(fake.commands.filter(({ cmd }) => cmd === 4)).toEqual([]);
         expect(fake.commands.filter(({ cmd }) => cmd === 80)).toHaveLength(asked);
         expect(machine.state.problems).toHaveLength(problems);
         expect((await readSector(machine, { control: ControlFmDrive0, track: 0, sector: 3 })).bytes).toEqual(

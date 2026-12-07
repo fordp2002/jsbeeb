@@ -10,17 +10,28 @@ const Cmd = Object.freeze({
     getInfo: 0,
     seek: 2,
     head: 3,
+    setParams: 4,
+    getParams: 5,
     motor: 6,
     readFlux: 7,
     getFluxStatus: 9,
     select: 12,
     deselect: 13,
     setBusType: 14,
+    reset: 16,
     readTrack: 64,
     writeTrack: 66,
     detectGotek: 80,
     writeSectorsFdc: 83,
 });
+
+// The start of the firmware's drive timings, as 16-bit values: select (us), step (us), settle (ms), motor start (ms).
+const DelayParams = 0;
+const DelayBytes = 8;
+const StepDelay = 1;
+const MotorDelay = 3;
+// Far too fast for a real drive. FlashFloppy ignores a step within about 1 ms of the last.
+const GotekStepUs = 1500;
 
 const GetInfo = Object.freeze({ firmware: 0, logical: 64, fdc: 65 });
 
@@ -178,6 +189,7 @@ export class Greaseweazle {
         this.firmware = null;
         this.logical = null;
         this.fdcWriteEncodings = 0;
+        this._delays = new Uint16Array(DelayBytes / 2);
     }
 
     /** Opens the port, resets the link and reads what the firmware can do. */
@@ -207,6 +219,11 @@ export class Greaseweazle {
             // Firmware before 2.05 has no tag, so only asking tells it from stock.
             if (!fork || fork.features.includes("logical mode")) this.logical = await this._getLogicalInfo();
             if (fork?.features.includes("FDC")) this.fdcWriteEncodings = await this._getFdcWriteEncodings();
+            // Another program's timings outlast it, and may be too fast for a real drive.
+            await this._command([Cmd.reset]);
+            await this._command([Cmd.getParams, DelayParams, DelayBytes]);
+            const delays = new DataView((await this._readExactly(DelayBytes, CommandTimeoutMs)).buffer);
+            this._delays = this._delays.map((_, i) => delays.getUint16(i * 2, true));
         });
     }
 
@@ -405,6 +422,32 @@ export class Greaseweazle {
 
     head(head) {
         return this._command([Cmd.head, head]);
+    }
+
+    get motorStartMs() {
+        return this._delays[MotorDelay];
+    }
+
+    /**
+     * Runs `job` with steps too fast for a real drive and no wait for a motor to start, then puts the timings back.
+     * Only for a drive detectGotek() has said yes to.
+     * @param {function(): Promise<void>} job
+     */
+    async atGotekSpeed(job) {
+        await this._setDelays(this._delays.with(StepDelay, GotekStepUs).with(MotorDelay, 0));
+        try {
+            await job();
+        } finally {
+            await this._setDelays(this._delays);
+        }
+    }
+
+    _setDelays(delays) {
+        return this._command([
+            Cmd.setParams,
+            DelayParams,
+            ...[...delays].flatMap((delay) => [delay & 0xff, delay >> 8]),
+        ]);
     }
 
     /**

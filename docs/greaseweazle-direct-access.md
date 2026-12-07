@@ -34,7 +34,10 @@ From FlashFloppy's source (`src/image/da.c`, `inc/da.h`):
   disc once the head is back on it, as the image may be another.
 - **The head is brought back** when jsbeeb lets go of the Greaseweazle, so the Gotek is not left in Direct Access.
 
-Detect Gotek takes about 1.7 seconds, and stepping to 254 about one more, with the emulated machine held still for both.
+Once Detect Gotek has said yes, the head is stepped to 254 and back at 1.5 ms a step, with no wait for a motor. The
+board's own timings are put back straight after each seek, and nothing else is ever stepped at that speed: a real drive
+could lose its place. Changing the image takes about 3.4 seconds, 1.8 of them Detect Gotek, with the emulated machine held
+still.
 
 ## Tested
 
